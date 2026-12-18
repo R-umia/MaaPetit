@@ -9,6 +9,7 @@ import { HandbookBack, HandbookChoice, HandbookLayoutToggle, HandbookProgressPil
   WorkbenchNavigationBack, handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { flowerIsletName, flowerPinyin, getFlowerDetails, localizeFlowerText } from '@/utils/handbookFlowers';
+import { getColorName, getFamilyName, getFlowerCategoryLabel, getFlowerDisplayName } from '@/utils/flowerLabels';
 import {
   FLOWER_INVENTORY_KEY,
   KNOWN_FLOWER_KEYS,
@@ -77,12 +78,8 @@ import {
   evaluateGarden,
   flowerKey,
   getAllBaseFlowerKeys,
-  getColorName,
   getFamilyColorTiers,
-  getFamilyName,
   getFamilyRecipes,
-  getFlowerCategoryLabel,
-  getFlowerDisplayName,
   getFlowerIconName,
   getMultiRecipeByproductColors,
   getMultiRecipeTopology,
