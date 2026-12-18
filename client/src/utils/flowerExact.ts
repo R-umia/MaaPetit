@@ -3,6 +3,7 @@ import {
   fastEvaluateMultiGrid,
   getMultiRecipeTopology,
   isBetterScore,
+  type CandidateScore,
   type SolveMultiRecipeParams,
   type SolveMultiRecipeResult,
 } from './flowerHybrid';
@@ -33,6 +34,7 @@ function fitsBudget(free: number, caps: number[], total: number, limit: number):
 export function exactFlowerCandidate(
   params: SolveMultiRecipeParams,
   mode: 'quick' | 'deep',
+  accept?: (grid: Int8Array, score: CandidateScore) => boolean,
 ): SolveMultiRecipeResult['cells'] | null {
   const { rows, cols, family, recipes, quantityMode, strictNoByproduct, objective } = params;
   if (params.spaceMode !== 'custom' || recipes.length === 0) return null;
@@ -64,7 +66,8 @@ export function exactFlowerCandidate(
   function visit(start: number, planted: number) {
     if (planted >= 2) {
       const score = fastEvaluateMultiGrid(grid, ctx, trialChecks);
-      if (isBetterScore(score, bestScore, strictNoByproduct, objective)) {
+      // 同分阵型可能覆盖不同目标。先按原阵约束筛选，不能只在枚举结束后拒绝第一名。
+      if (isBetterScore(score, bestScore, strictNoByproduct, objective) && (!accept || accept(grid, score))) {
         if (trialChecks) score.checksByRank = trialChecks.slice();
         bestScore = score;
         best.set(grid);

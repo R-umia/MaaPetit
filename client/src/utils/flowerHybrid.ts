@@ -1760,6 +1760,22 @@ function solveOnCanvas(
   for (const seed of topSeeds) {
     const cur = new Int8Array(seed.g);
     let curScore = seed.sc;
+    // 大画布只抽样编辑部分格子。先一次性释放裁剪晶格后落在外围的孤株，
+    // 避免它们占满配比预算或在每个试探比例上逐株搜索整张画布。
+    if (largeProbe || total > PAIR_SEARCH_SIDE ** 2) {
+      for (const idx of playableSortedCenter) {
+        if (cur[idx] === 0) continue;
+        const row = Math.floor(idx / cols);
+        const col = idx % cols;
+        const connected = NEIGHBOR_DIRS_8.some(([dr, dc]) => {
+          const r = row + dr;
+          const c = col + dc;
+          return r >= 0 && r < rows && c >= 0 && c < cols && cur[r * cols + c] > 0;
+        });
+        if (!connected) cur[idx] = 0;
+      }
+      curScore = fastEvaluateGrid(cur, ctx);
+    }
     let [ua, ub] = countColors(cur);
 
     for (let pass = 0; pass < maxPasses; pass++) {
