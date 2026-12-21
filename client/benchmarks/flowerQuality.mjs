@@ -119,67 +119,76 @@ function compare(p, row, reversed) {
   const after = early ?? execute(test, true);
   Object.assign(row, { oldQuickMs: before.quickMs, oldMs: before.ms, quickMs: after.quickMs, ms: after.ms });
   assert(isDeepStrictEqual(before.quick, after.quick), 'QUICK mismatch');
-  if (values.score) return assert(isDeepStrictEqual(before.layout, after.layout), 'DEEP mismatch');
+  if (values.score) {
+    assert(isDeepStrictEqual(before.layout, after.layout), 'DEEP mismatch');
+    return 'equivalent';
+  }
   const a = row.deep ?? row.before;
   const b = audit(p, after.layout);
   row.after = b;
   row.first = after.first;
   row.progress = after.progress;
-  if (protectQuick) {
-    const { baselineReady, feasible, proof } = after.progress;
-    assert(b.primary >= row.before.primary - eps, 'QUICK primary objective');
-    if (proof) assert(baselineReady && proof === (feasible ? 'optimal' : 'infeasible'), 'invalid proof');
-    if (!feasible) {
-      // 原阵本身满足用户设的期望下限，但可能不满足 DEEP 的判定、受阻等保护条件。
-      assert.equal(after.first, null, 'lost feasible checkpoint');
-      assert(isDeepStrictEqual(before.quick, after.layout), 'changed QUICK without a feasible candidate');
-      if (baselineReady) return;
-    } else {
-      assert(baselineReady, 'feasible without DEEP baseline');
-      row.deltaDeep = b.primary - a.primary;
+  const { baselineReady, feasible, proof, timedOut } = after.progress;
+  const skipped = !budget.recipes.length ? 'noRecipe' : budget.insufficient ? 'insufficient' : null;
+  if (proof) assert(baselineReady && proof === (feasible ? 'optimal' : 'infeasible'), 'invalid proof');
+  if (!feasible) {
+    // 只有未找到合格方案时才允许原样回退。空阵与预算不足都不计入主目标持平。
+    assert.equal(after.first, null, 'lost feasible checkpoint');
+    assert(isDeepStrictEqual(before.quick, after.layout), 'changed QUICK without a feasible candidate');
+    if (skipped) {
+      assert(!baselineReady && !timedOut && !after.layout.totalUsed, 'unexpected search without valid parents');
+      return skipped;
     }
+    if (!baselineReady) {
+      assert(timedOut, 'missing DEEP result');
+      return 'noBaseline';
+    }
+    assert(protectQuick, 'lost feasible baseline');
+    return 'unmet';
   }
-  // --protect-quick 的回退不计入可行解的得分变化，其余模式仍统计所有返回值。
-  if (!protectQuick || after.progress.feasible) {
-    row.delta = b.primary - row.before.primary;
-    row.drop = row.before.expected.some((v, i) => b.expected[i] < v - eps);
-  }
-  if (!after.progress.baselineReady) {
-    assert(after.progress.timedOut || budget.insufficient || !budget.recipes.length, 'missing DEEP result');
-    return assert(isDeepStrictEqual(after.quick, after.layout), 'unverified fallback');
-  }
-  assert(after.progress.feasible, 'lost feasible baseline');
+  assert(!skipped && baselineReady, 'feasible without DEEP baseline');
   const scanned = test.inspectFlowerLayout(budget, after.layout);
   assert.equal(scanned.score.targetJudgments, b.judgments);
   assert(Math.abs(scanned.score.expectedYield - b.daily) < 1e-8, 'total expectation');
   assert(b.expected.every((v, i) => Math.abs(scanned.expected[i] - v) < 1e-8), 'per-color expectation');
-  assert(row.delta >= -eps, 'primary objective');
+  assert(b.primary >= row.before.primary - eps, 'primary objective');
   assert(b.byproduct <= (p.strictNoByproduct ? 0 : a.byproduct), 'byproducts');
   assert(b.blocked <= a.blocked && b.isolated <= a.isolated, 'blocked or isolated');
   assert(Math.max(a.rows, a.cols) > hy.MAX_PLACEMENT_SIDE || Math.max(b.rows, b.cols) <= hy.MAX_PLACEMENT_SIDE, 'placement');
   assert(a.checks.every((v, i) => b.checks[i] >= (a.checks.length > 1 ? v : Math.min(1, v))), 'per-color checks');
   if (row.minimums) assert(b.targetColors.every((c, i) => b.expected[i] >= (row.minimums[c] ?? 0) - 1e-9), 'per-color floor');
+  row.delta = b.primary - row.before.primary;
+  row.drop = row.before.expected.some((v, i) => b.expected[i] < v - eps);
+  if (protectQuick) row.deltaDeep = b.primary - a.primary;
+  return 'feasible';
 }
 
 function summary(rows) {
-  const count = f => rows.filter(f).length;
-  const output = { n: rows.length, failed: count(r => r.error) };
-  if (!values.score) Object.assign(output, {
-    up: count(r => r.delta > eps), same: count(r => Math.abs(r.delta) <= eps), down: count(r => r.delta < -eps),
-    yieldDown: count(r => r.after?.daily < r.before?.daily - eps),
-    mixed: count(r => r.before?.expected.length > 1), mixedDown: count(r => r.drop && r.before.expected.length > 1),
-    proof: count(r => r.progress?.proof), timeout: count(r => r.progress?.timedOut),
-    noBaseline: count(r => !r.progress?.baselineReady),
-  });
-  if (protectQuick) Object.assign(output, {
-    feasible: count(r => r.progress?.feasible),
-    unmet: count(r => r.progress?.baselineReady && !r.progress.feasible),
-    infeasible: count(r => r.progress?.proof === 'infeasible'),
-    optimal: count(r => r.progress?.proof === 'optimal'),
-    belowDeep: count(r => r.deltaDeep < -eps),
-  });
+  const statuses = Object.groupBy(rows, r => r.status);
+  const n = status => statuses[status]?.length ?? 0;
+  const output = { n: rows.length, failed: n('failed') };
+  const timed = rows.filter(r => !['failed', 'noRecipe', 'insufficient'].includes(r.status));
+  if (values.score) output.equivalent = n('equivalent');
+  else {
+    const scored = statuses.feasible ?? [];
+    const mixed = scored.filter(r => r.before.expected.length > 1);
+    Object.assign(output, {
+      noRecipe: n('noRecipe'), insufficient: n('insufficient'), noBaseline: n('noBaseline'),
+      unmet: n('unmet'), feasible: scored.length,
+      up: scored.filter(r => r.delta > eps).length, same: scored.filter(r => Math.abs(r.delta) <= eps).length,
+      down: scored.filter(r => r.delta < -eps).length,
+      yieldDown: scored.filter(r => r.after.daily < r.before.daily - eps).length,
+      mixed: mixed.length, mixedDown: mixed.filter(r => r.drop).length,
+      proof: timed.filter(r => r.progress.proof).length,
+      optimal: scored.filter(r => r.progress.proof === 'optimal').length,
+      infeasible: timed.filter(r => r.progress.proof === 'infeasible').length,
+      timeout: timed.filter(r => r.progress.timedOut).length,
+      overBudget: timed.filter(r => r.ms > seconds * 1000).length,
+    });
+    if (protectQuick) output.belowDeep = scored.filter(r => r.deltaDeep < -eps).length;
+  }
   for (const field of values.score ? ['oldQuickMs', 'quickMs', 'oldMs', 'ms'] : ['oldMs', 'first', 'ms']) {
-    const times = rows.map(r => r[field]).filter(Number.isFinite).sort((a, b) => a - b);
+    const times = timed.map(r => r[field]).filter(Number.isFinite).sort((a, b) => a - b);
     for (const p of [50, 95]) output[field + 'P' + p] = times[Math.ceil(times.length * p / 100) - 1]?.toFixed(1);
   }
   return output;
@@ -194,8 +203,9 @@ for (const group of groups) {
     if (i % shards !== shard - 1) continue;
     const row = { group, i, objective: p.objective, kind: hy.getMultiRecipeTopology(p.recipes).kind };
     try {
-      compare(p, row, rows.length % 2 === 1);
+      row.status = compare(p, row, rows.length % 2 === 1);
     } catch (e) {
+      row.status = 'failed';
       row.error = e.message;
       console.error(group, i, e.message);
       process.exitCode = 1;
