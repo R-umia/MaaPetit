@@ -13,19 +13,21 @@ interface PendingSearch {
 }
 
 // 只调整数量时保留上一帧。不能把旧布局套用到新地形、配方或成功率上。
-function canPreview(a: SolveMultiRecipeParams, b: SolveMultiRecipeParams) {
-  return a.family === b.family && a.spaceMode === b.spaceMode && a.boundaryMode === b.boundaryMode &&
-    a.rows === b.rows && a.cols === b.cols && a.obstacles === b.obstacles &&
-    a.quantityMode === b.quantityMode && a.strictNoByproduct === b.strictNoByproduct &&
-    a.effectiveRate === b.effectiveRate && a.objective === b.objective && a.targetRanks === b.targetRanks &&
-    a.recipes.length === b.recipes.length && a.recipes.every((r, i) => r.id === b.recipes[i].id);
+function previewKey(params: SolveMultiRecipeParams) {
+  return flowerInputKey({ ...params, colorCounts: {}, totalCount: 0 });
 }
 
 export function useFlowerSolver(
-  params: SolveMultiRecipeParams,
+  input: SolveMultiRecipeParams,
   manual: boolean,
   { seconds, minimums }: { seconds: number; minimums: FlowerMinimums },
 ) {
+  // 保存试算数量、更新采摘记录等会重建输入对象。按排阵内容复用同一份快照，
+  // 让 QUICK、结果校验和续算使用相同引用。期望下限仅属于深度优化。
+  const inputKey = useMemo(() => flowerInputKey(input), [input]);
+  const [snapshot, setSnapshot] = useState({ inputKey, params: input });
+  const params = snapshot.inputKey === inputKey ? snapshot.params : input;
+  if (snapshot.inputKey !== inputKey) setSnapshot({ inputKey, params });
   const [solution, setSolution] = useState<FlowerSolution | null>(null);
   const [pending, setPending] = useState<PendingSearch | null>(null);
   const requestId = useRef(0);
@@ -77,7 +79,10 @@ export function useFlowerSolver(
 
   const search = ready && solution.search?.inputKey === key ? solution.search : null;
   const optimizing = pending !== null;
-  const shown = active && solution && (ready || canPreview(solution.params, params)) ? solution : null;
+  const shown = useMemo(
+    () => active && solution && (ready || previewKey(solution.params) === previewKey(params)) ? solution : null,
+    [active, solution, ready, params],
+  );
   const layout = useMemo(
     () => shown?.layout ?? solveFlowerPlan({ ...params, recipes: [] }, 'quick'),
     [shown, params],

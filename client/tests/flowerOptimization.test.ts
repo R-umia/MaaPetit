@@ -51,8 +51,13 @@ beforeEach(async () => {
   const { createRoot } = await import('react-dom/client');
   root = createRoot(dom.document.body.appendChild(dom.document.createElement('div')) as unknown as HTMLElement);
   await act(async () => root.render(createElement(FlowerWorkbenchModal, { open: true, onClose: vi.fn(), variant: 'page' })));
+  sendQuickLayout();
+});
+
+function sendQuickLayout() {
   act(() => vi.advanceTimersByTime(75));
   const { id, inputKey, params } = worker.last;
+  expect(worker.last.mode).toBe('quick');
   // The two outer parents at indices 1 and 11 have equal check counts but different landing competition.
   const colors = { o: 'orange', w: 'white', r: 'red' } as const;
   const cells = [...'.ow..wowr..rwow.....'].map(c => c === '.' ? null
@@ -60,7 +65,7 @@ beforeEach(async () => {
   const layout = { rows: 4, cols: 5, cells, boundaryMode: params.boundaryMode,
     obstacles: Array(20).fill(false), ...summarizeFlowerLayout(params, cells) };
   worker.send({ id, inputKey, sequence: 1, kind: 'quick', layout });
-});
+}
 
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -164,6 +169,78 @@ function improvedReply() {
   };
   return { id, inputKey, sequence: 1, kind: 'complete', result: { layout, progress, resume } } satisfies FlowerReply;
 }
+
+function changeNumber(label: string, value: number) {
+  const input = dom.document.body.elements('input').find(el => el.getAttribute('aria-label') === label)!;
+  // The stock ledger reads valueAsNumber, which the DOM fixture does not implement.
+  Object.defineProperty(input, 'valueAsNumber', { configurable: true, value });
+  act(() => input.input(String(value)));
+}
+
+it.each(['save', 'reminder'])('keeps the reviewed layout and cursor after an equivalent stock update (%s)', action => {
+  changeNumber('橙 数量', 4);
+  sendQuickLayout();
+  expect(worker.last.params.colorCounts.orange).toBe(4);
+  act(() => inputs('minimum')[0].input('1.39'));
+  act(() => button('optimizeLayout')!.click());
+  const reply = improvedReply();
+  worker.send(reply);
+  expect(button('deep.resume')).toBeDefined();
+  if (action === 'save') {
+    act(() => button('saveInventory')!.click());
+    expect(JSON.parse(localStorage.getItem(FLOWER_INVENTORY_KEY)!)['winter_adonis:orange']).toBe(4);
+  } else changeNumber('白冰凌花 提醒', 1);
+  act(() => vi.advanceTimersByTime(75));
+  expect(worker.postMessage).toHaveBeenCalledTimes(3);
+  expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.optimizationApplied'));
+  act(() => button('deep.resume')!.click());
+  expect(worker.last).toMatchObject({ baseline: reply.result.layout, resume: reply.result.resume,
+    quick: reply.result.resume.baseline, minimums: { cream: 1.39 } });
+});
+
+it('keeps the stock preview after clearing an already empty obstacle mask', () => {
+  const flower = () => dom.document.body.elements('button')
+    .find(el => el.getAttribute('aria-label')?.startsWith('B1 '))?.getAttribute('aria-label');
+  const before = flower();
+  expect(before).toContain('橙冰凌花');
+  act(() => button('clearObstacles')!.click());
+  act(() => vi.advanceTimersByTime(75));
+  expect(worker.postMessage).toHaveBeenCalledOnce();
+  changeNumber('橙 数量', 5);
+  act(() => vi.advanceTimersByTime(75));
+  expect(worker.last).toMatchObject({ mode: 'quick', params: { colorCounts: { orange: 5 } } });
+  expect(flower()).toBe(before);
+});
+
+it('keeps a running search through picking edits but discards it when the available stock changes', () => {
+  act(() => button('optimizeLayout')!.click());
+  const running = worker;
+  const reply = improvedReply();
+  changeNumber('白冰凌花 已摘', 3);
+  act(() => vi.advanceTimersByTime(75));
+  expect(running.terminate).not.toHaveBeenCalled();
+  expect(button('cancelOptimization')).toBeDefined();
+  changeNumber('白冰凌花 预留', 1);
+  expect(running.terminate).toHaveBeenCalledOnce();
+  running.send(reply);
+  act(() => vi.advanceTimersByTime(75));
+  expect(worker.last).toMatchObject({ mode: 'quick', params: { colorCounts: { white: 4 } } });
+  expect(button('deep.resume')).toBeUndefined();
+});
+
+it('discards a search on leaving the workbench even when it reopens with the same stock', async () => {
+  act(() => button('optimizeLayout')!.click());
+  const running = worker;
+  const reply = improvedReply();
+  for (const open of [false, true]) {
+    await act(async () => root.render(createElement(FlowerWorkbenchModal, { open, onClose: vi.fn(), variant: 'page' })));
+  }
+  expect(running.terminate).toHaveBeenCalledOnce();
+  running.send(reply);
+  sendQuickLayout();
+  expect(worker.last.inputKey).toBe(reply.inputKey);
+  expect(button('deep.resume')).toBeUndefined();
+});
 
 it('shows a drop in one color even when both check counts are unchanged and another color meets its floor', () => {
   act(() => inputs('minimum')[0].input('1.39'));
