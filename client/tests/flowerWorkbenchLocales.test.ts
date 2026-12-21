@@ -14,6 +14,10 @@ describe('flower workbench locale coverage', () => {
     for (const locale of [...locales, viVN]) {
       const messages = locale.flowerWorkbench.deep;
       expect(Object.keys(messages).sort()).toEqual([...keys].sort());
+      expect(messages.noReplacement).not.toEqual(messages.noReplacementYet);
+      expect(messages.noReplacement).not.toEqual(messages.infeasible);
+      expect(messages.noReplacementYet).not.toEqual(messages.unmet);
+      expect(messages.caps.match(/{{\w+}}/g)?.sort()).toEqual(['{{blocked}}', '{{byproducts}}', '{{isolated}}']);
       for (const key of keys) {
         expect(messages[key].trim()).not.toBe('');
         if (locale !== enUS) expect(messages[key]).not.toBe(enUS.flowerWorkbench.deep[key]);

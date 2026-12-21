@@ -6,6 +6,7 @@ import i18n from '@/i18n';
 import { FLOWER_INVENTORY_KEY } from '@/utils/flowerBoard';
 import { defaultFlowerPlan, FLOWER_PLAN_KEY } from '@/utils/flowerPlan';
 import { summarizeFlowerLayout } from '@/utils/flowerHybrid';
+import { getColorName } from '@/utils/flowerLabels';
 import { inspectFlowerLayout } from '@/utils/flowerSolver';
 import { FLOWER_SECONDS_KEY } from '@/utils/flowerTimeBudget';
 import type { FlowerReply, FlowerRequest } from '@/workers/flowerSolver.worker';
@@ -105,17 +106,40 @@ it('distinguishes a shortfall from proven infeasibility and removes stale proof 
   act(() => button('optimizeLayout')!.click());
   const job = worker.last;
   if (job.mode !== 'deep') throw new Error('Expected manual optimization');
-  const progress = { phase: 'exact', rounds: 0, feasible: false, baselineReady: true, timedOut: false } as const;
+  const protection = { checks: [20, 14], blocked: 0, isolated: 0, byproducts: 0, keepOriginal: false };
+  const progress = { phase: 'exact', rounds: 0, feasible: false, baselineReady: true, timedOut: false, protection } as const;
   worker.send({ id: job.id, inputKey: job.inputKey, sequence: 1, kind: 'progress', progress: { ...progress, proof: null } });
   expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.exact'));
   expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.deep.infeasible'));
+  expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.deep.protection'));
   worker.send({ id: job.id, inputKey: job.inputKey, sequence: 2, kind: 'complete',
     result: { layout: job.baseline, progress: { ...progress, proof: 'infeasible' } } });
   expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.infeasible'));
+  expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.protection'));
   expect(button('optimizeLayout')).toBeUndefined();
   act(() => minimum.input(''));
   expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.deep.infeasible'));
+  expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.deep.protection'));
   expect(button('optimizeLayout')).toBeDefined();
+});
+
+it.each([null, 'infeasible'] as const)('keeps a layout meeting the yield floor when replacements fail extra safeguards (%s)', proof => {
+  act(() => inputs('minimum')[0].input('1.38'));
+  act(() => button('optimizeLayout')!.click());
+  const job = worker.last;
+  if (job.mode !== 'deep') throw new Error('Expected manual optimization');
+  const protection = { checks: [22, 14], blocked: 1, isolated: 0, byproducts: 2, keepOriginal: true };
+  const progress = { phase: 'exact', rounds: 0, feasible: false, baselineReady: true, timedOut: !proof, protection, proof } as const;
+  worker.send({ id: job.id, inputKey: job.inputKey, sequence: 1, kind: 'complete', result: { layout: job.baseline, progress } });
+  const text = dom.document.body.textContent;
+  expect(text).toContain(i18n.t(proof ? 'flowerWorkbench.deep.noReplacement' : 'flowerWorkbench.deep.noReplacementYet'));
+  for (const key of ['infeasible', 'unmet', 'reference', 'optimal']) {
+    expect(text).not.toContain(i18n.t(`flowerWorkbench.deep.${key}`));
+  }
+  expect(text).toContain(`${getColorName('winter_adonis', 'cream')} ≥ 22`);
+  expect(text).toContain(`${getColorName('winter_adonis', 'blush')} ≥ 14`);
+  expect(text).toContain(i18n.t('flowerWorkbench.deep.caps', { blocked: 1, isolated: 0, byproducts: 2 }));
+  expect(text).toContain(`${i18n.t('flowerWorkbench.targetJudgments')} ≥ 34`);
 });
 
 it('shows a drop in one color even when both check counts are unchanged and another color meets its floor', () => {
@@ -127,8 +151,9 @@ it('shows a drop in one color even when both check counts are unchanged and anot
   const cells = baseline.cells.slice();
   [cells[1], cells[11]] = [cells[11], cells[1]];
   const layout = { ...baseline, cells };
-  const progress = { phase: 'search', rounds: 8, feasible: true, baselineReady: true, timedOut: true, proof: null } as const;
-  const resume = { key: inputKey, baseline, rounds: 8, peak: inspectFlowerLayout(job.params, layout).score.expectedYield, seeds: [] };
+  const protection = { checks: [20, 14], blocked: 0, isolated: 0, byproducts: 0, keepOriginal: false };
+  const progress = { phase: 'search', rounds: 8, feasible: true, baselineReady: true, timedOut: true, protection, proof: null } as const;
+  const resume = { key: inputKey, baseline, rounds: 8, nextSeed: 8, peak: inspectFlowerLayout(job.params, layout).score.expectedYield, seeds: [] };
   worker.send({ id, inputKey, sequence: 1, kind: 'complete', result: { layout, progress, resume } });
   const table = dom.document.body.elements('table').find(el => el.textContent.includes(i18n.t('flowerWorkbench.deep.comparison')))!;
   const rows = table.elements('tr');

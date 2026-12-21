@@ -144,12 +144,21 @@ function Change({ from, to, expected = false }: { from: number; to: number; expe
 
 export function FlowerOptimizationStatus({ solver, needed }: { solver: Optimization; needed: number }) {
   const { t } = useTranslation();
-  const { progress, computing, optimizing, unavailable, outcome, current, before, params, unmet } = solver;
+  const { progress, computing, optimizing, unavailable, outcome, current, before, params, unmet, minimums } = solver;
+  const protection = !computing && Object.keys(minimums).length ? progress?.protection : undefined;
+  // 原阵可以达到期望下限，但不符合从深度求解基线提取的额外保护条件。
+  // 此时不可行证明只涉及可自动替换的新阵，不能把原阵标为未达标。
+  const keptOriginal = protection?.keepOriginal && !progress?.feasible;
+  const originalScore = (before ?? current)?.score;
+  const warning = needed > 0 || outcome === 'timeout' ||
+    (!keptOriginal && (unmet || (!optimizing && progress?.feasible === false)));
   const status = () => {
     if (needed) return t('flowerWorkbench.autoBudgetTooSmall', { count: needed });
     if (optimizing) return progress?.phase === 'exact' ? t('flowerWorkbench.deep.exact') : t('flowerWorkbench.optimizingLayout');
     if (computing) return t('flowerWorkbench.computingLayout');
     if (unavailable) return t('flowerWorkbench.optimizationUnavailable');
+    if (keptOriginal) return t(progress?.proof === 'infeasible'
+      ? 'flowerWorkbench.deep.noReplacement' : 'flowerWorkbench.deep.noReplacementYet');
     if (progress?.proof === 'infeasible') return t('flowerWorkbench.deep.infeasible');
     if (outcome === 'timeout' || (progress && !progress.baselineReady && !progress.proof)) {
       return t('flowerWorkbench.optimizationTimeout');
@@ -160,17 +169,39 @@ export function FlowerOptimizationStatus({ solver, needed }: { solver: Optimizat
   };
   return (
     <>
-      <p role="status" className={clsx('text-xs empty:hidden', needed || unmet || outcome === 'timeout' || (!optimizing && progress && !progress.feasible)
-        ? 'text-warning' : 'text-text-secondary')}>
+      <p role="status" className={clsx('text-xs empty:hidden', warning ? 'text-warning' : 'text-text-secondary')}>
         {[
           !optimizing && progress?.timedOut && progress.baselineReady && outcome !== 'timeout' && t('flowerWorkbench.deep.timeUp'),
           status(),
-          unmet && !needed && (!progress || optimizing || !progress.baselineReady) && t('flowerWorkbench.deep.reference'),
+          unmet && !keptOriginal && !needed && (!progress || optimizing || !progress.baselineReady) && t('flowerWorkbench.deep.reference'),
           !optimizing && progress?.proof === 'optimal' && t('flowerWorkbench.deep.optimal'),
           progress && progress.rounds > 0 && t('flowerWorkbench.deep.rounds', { count: progress.rounds }),
         ].filter(Boolean).join(' · ')}
         {optimizing && <Elapsed seconds={solver.seconds} />}
       </p>
+      {protection && (
+        <div className="space-y-0.5 rounded-lg bg-bg-secondary px-3 py-2 text-caption leading-relaxed text-text-secondary tabular-nums">
+          <p className="flex flex-wrap items-baseline gap-x-2">
+            <strong className="text-text-primary">{t('flowerWorkbench.deep.protection')}</strong>
+            <span>{t('flowerWorkbench.deep.checks')}</span>
+            {params.recipes.map(({ id, family, result }, i) => (
+              <span key={id} className="whitespace-nowrap">{getColorName(family, result)} ≥ {protection.checks[i]}</span>
+            ))}
+          </p>
+          <p className="flex flex-wrap gap-x-2">
+            <span>{t('flowerWorkbench.deep.caps', {
+              blocked: protection.blocked, isolated: protection.isolated, byproducts: protection.byproducts,
+            })}</span>
+            {protection.keepOriginal && originalScore && (
+              <span className="whitespace-nowrap">
+                {params.objective === 'max_judgments'
+                  ? `${t('flowerWorkbench.targetJudgments')} ≥ ${originalScore.targetJudgments}`
+                  : `${t('flowerWorkbench.deep.daily')} ≥ ${originalScore.expectedYield.toFixed(4)}`}
+              </span>
+            )}
+          </p>
+        </div>
+      )}
       {current && before && (
         <div className="overflow-x-auto rounded-lg border border-border bg-bg-secondary px-3 py-2">
           <table className="w-full text-xs text-text-primary">
