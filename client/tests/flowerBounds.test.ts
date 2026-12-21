@@ -170,6 +170,89 @@ describe('bounded flower search', () => {
     expect(consider).not.toHaveBeenCalled();
   });
 
+  it('can replay an active checkpoint without skipping or repeating any layouts', () => {
+    const layouts: string[] = [];
+    const params = { ...mixed, strictNoByproduct: false };
+    let cursor: FlowerExactCursor | undefined;
+    let count = 0;
+    const options = { stop: () => false, lowerBound: () => -Infinity };
+    searchFlowerExact(params, {
+      ...options,
+      onCursor: current => {
+        if (cursor || !layouts.length) return;
+        cursor = structuredClone(current);
+        count = layouts.length;
+      },
+      consider: grid => layouts.push(grid.join(',')),
+    });
+    expect(count).toBeGreaterThan(0);
+    const replay: string[] = [];
+    searchFlowerExact(params, {
+      ...options, resume: cursor,
+      consider: grid => replay.push(grid.join(',')),
+    });
+    expect(replay).toEqual(layouts.slice(count));
+  });
+
+  it('seeds large constrained enumerations only once and shares the stop signal', () => {
+    const params = { ...mixed, cols: 4, obstacles: [], quantityMode: 'unlimited' as const, effectiveRate: 0.08 };
+    let timedOut = false;
+    const warmStart = vi.fn(() => { timedOut = true; });
+    const options = {
+      lowerBound: () => -Infinity, stop: () => timedOut, consider: vi.fn(),
+      minimums: [0, 1], minChecks: [20, 14], warmStart,
+    };
+    const first = searchFlowerExact(params, options);
+    expect(first.status).toBe('interrupted');
+    expect(first.cursor?.depth).toBe(0);
+    expect(warmStart).toHaveBeenCalledOnce();
+    expect(options.consider).not.toHaveBeenCalled();
+    timedOut = false;
+    let calls = 0;
+    const pause = () => ++calls > 1;
+    const resume = searchFlowerExact(params, { ...options, stop: pause, resume: first.cursor });
+    expect(resume.status).toBe('interrupted');
+    expect(resume.cursor!.depth).toBeGreaterThan(0);
+    expect(searchFlowerExact({ ...params, rows: 7 }, options).status).toBe('skipped');
+    expect(searchFlowerExact(mixed, { ...options, minimums: [0, 0.005], minChecks: [] }).status).toBe('complete');
+    expect(searchFlowerExact(params, { ...options, lowerBound: () => 2, stop: pause }).status).toBe('interrupted');
+    expect(searchFlowerExact(params, { ...options, minimums: [], stop: pause }).status).toBe('interrupted');
+    expect(warmStart).toHaveBeenCalledOnce();
+  });
+
+  it('combines per-color checks and expected floors conservatively before a feasible solution exists', () => {
+    const params = { ...mixed, boundaryMode: 'open_grass' as const, effectiveRate: 0.08 };
+    const { parentColors, targetColors } = getMultiRecipeTopology(params.recipes);
+    const ctx = createFastMultiEvalContext(3, 3, true, params.family, parentColors,
+      new Set(targetColors), params.effectiveRate, undefined);
+    const options = { lowerBound: () => -Infinity, stop: () => false };
+    const run = (prune: boolean) => {
+      const layouts: string[] = [];
+      let count = 0;
+      const checks: number[] = [], expected: number[] = [];
+      const minimums = [0, 0.15];
+      searchFlowerExact(params, {
+        ...options, minChecks: prune ? [2, 0] : [], minimums: prune ? minimums : [],
+        consider: grid => {
+          count++;
+          fastEvaluateMultiGrid(grid, ctx, undefined, expected, checks);
+          if (checks[0] >= 2 && expected[1] + 1e-10 >= minimums[1]) layouts.push(grid.join(','));
+        },
+      });
+      return { layouts, count };
+    };
+    const full = run(false);
+    const bounded = run(true);
+    expect(full.layouts.length).toBeGreaterThan(0);
+    expect(bounded.layouts).toEqual(full.layouts);
+    expect(bounded.count).toBeLessThan(full.count);
+
+    // 至多三株，每株最多两次判定。两个目标各要四次时应在根结点剪枝。
+    const consider = vi.fn();
+    searchFlowerExact(params, { ...options, consider, minChecks: [4, 0], minimums: [0, 0.25] });
+    expect(consider).not.toHaveBeenCalled();
+  });
+
   it('distinguishes an interrupted baseline from a completed enumeration with no accepted candidate', () => {
     const complete = vi.fn();
     let ticks = 0;

@@ -24,11 +24,11 @@ describe('flower exploration batches', () => {
   it('replays the same completed batch, advances the seed, and never edits the starting layout', () => {
     const field = solveMultiRecipeFlowerLayout(base);
     const saved = structuredClone(field);
-    function run(round: number) {
+    function run(round: number, onNear?: () => void) {
       const trace: string[] = [];
       let seen = 0;
       const complete = exploreFlowerBatch(base, field, {
-        round, stop: () => false,
+        round, stop: () => false, onNear,
         consider(grid, score) {
           if (seen++ % 127 === 0) trace.push(grid.join('') + '/' + score.expectedYield);
           return seen % 443 === 0;
@@ -40,6 +40,7 @@ describe('flower exploration batches', () => {
     }
     const first = run(0);
     expect(run(0)).toEqual(first);
+    expect(run(0, () => { throw new Error('No floors, no shortfall'); })).toEqual(first);
     expect(run(1)).not.toEqual(first);
     expect(field).toEqual(saved);
   });
@@ -97,6 +98,69 @@ describe('flower exploration batches', () => {
       consider() { seen++; return true; },
     })).toBe(true);
     expect(seen).toBe(0);
+  });
+
+  it.each([[7, 8, 'fixed_pair'], [9, 29, 'auto_split']] as const)(
+    'keeps one fully rescored near miss separate from accepted candidates on %i × %i', (rows, cols, quantityMode) => {
+      const obstacles = Array.from({ length: rows * cols }, (_, i) => i % 17 === 8);
+      const params = { ...base, rows, cols, obstacles, quantityMode };
+      const field = solveMultiRecipeFlowerLayout(params);
+      const { targetColors, parentColors } = getMultiRecipeTopology(params.recipes);
+      const ctx = createFastMultiEvalContext(rows, cols, false, params.family, parentColors,
+        new Set(targetColors), params.effectiveRate, params.targetRanks, params.recipes[0].id);
+      const checks: number[] = [];
+      const expected: number[] = [];
+      // Both floors are impossible with at most 34 parents. The minimum combines two different units.
+      const missing = () => 250 - checks[0] + (50 - expected[1]) / params.effectiveRate;
+      const start = Int8Array.from(field.cells, (c, i) => obstacles[i] ? -1 : c ? parentColors.indexOf(c.color) + 1 : 0);
+      fastEvaluateMultiGrid(start, ctx, undefined, expected, checks);
+      const initial = missing();
+      let callbacks = 0;
+      const complete = exploreFlowerBatch(params, field, {
+        round: 0, minChecks: [250, 0], minimums: { blush: 50 }, stop: () => false,
+        consider() { throw new Error('An unfinished candidate must not enter the result pool'); },
+        onNear(grid, deficit, score) {
+          callbacks++;
+          expect(fastEvaluateMultiGrid(grid, ctx, undefined, expected, checks)).toEqual(score);
+          expect(deficit).toBeCloseTo(missing(), 10);
+          expect(deficit).toBeLessThanOrEqual(initial + 1e-10);
+          expect(score.byproductJudgments).toBe(0);
+          expect(grid.every((v, i) => (v < 0) === obstacles[i])).toBe(true);
+          const cells = Array.from(grid, v => v > 0 ? { family: params.family, color: parentColors[v - 1] } : null);
+          const stock = summarizeFlowerLayout(params, cells);
+          expect(stock.totalUnused).toBeGreaterThanOrEqual(0);
+          expect(parentColors.every(c => stock.unusedByColor[c]! >= 0)).toBe(true);
+        },
+      });
+      expect(complete).toBe(true);
+      expect(callbacks).toBe(1);
+    },
+  );
+
+  it('can interrupt the additional short reheat and retain its starting point for the next batch', () => {
+    const field = solveMultiRecipeFlowerLayout(base);
+    const options = {
+      round: 1, minimums: { blush: 100 },
+      consider() { throw new Error('Infeasible'); },
+    };
+    let normalChecks = 0;
+    expect(exploreFlowerBatch(base, field, {
+      ...options, stop() { normalChecks++; return false; },
+    })).toBe(true);
+    function run(limit: number) {
+      let calls = 0;
+      const seeds: number[] = [];
+      const complete = exploreFlowerBatch(base, field, {
+        ...options, stop: () => ++calls > limit, onNear(_, missing) { seeds.push(missing); },
+      });
+      expect(seeds).toHaveLength(1);
+      return { complete, missing: seeds[0] };
+    }
+    const interrupted = run(normalChecks);
+    expect(interrupted.complete).toBe(false);
+    const finished = run(Infinity);
+    expect(finished.complete).toBe(true);
+    expect(finished.missing).toBeLessThanOrEqual(interrupted.missing);
   });
 
   it('stops baseline and extended annealing without publishing later trial candidates', () => {

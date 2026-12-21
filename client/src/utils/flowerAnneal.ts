@@ -18,9 +18,17 @@ interface BatchOptions {
   stop: () => boolean;
   /** 同步筛选、复核并复制入选的 grid。搜索链会继续修改同一个数组。 */
   consider: (grid: Int8Array, score: CandidateScore) => boolean;
+  /** 逐色下限尚未满足的起点，只供后续搜索使用。每批最多返回一个。 */
+  onNear?: (grid: Int8Array, missing: number, score: CandidateScore) => void;
   maxByproduct?: number;
   minChecks?: readonly number[];
   minimums?: Partial<Record<FlowerColorId, number>>;
+}
+
+interface NearSeed {
+  grid: Int8Array;
+  missing: number;
+  score: CandidateScore;
 }
 
 /** 确定性 xorshift32 伪随机数生成器，保证同一输入始终产生完全一致的布局。 */
@@ -164,9 +172,8 @@ function runAnneal(
   const evaluate = (changed: number[]) => incremental ? incremental.evaluate(changed) : fullScore();
 
   // 允许搜索链暂时损失某一色，用短缺调整转移概率。正式接纳由调用者按固定基线复核。
-  const shortage = (score: CandidateScore) => {
+  const shortage = (score: CandidateScore, byTarget = incremental?.checksByTarget ?? checks) => {
     let missing = 0;
-    const byTarget = incremental?.checksByTarget ?? checks;
     if (minChecks) {
       for (let t = 0; t < minChecks.length; t++) {
         missing += Math.max(0, minChecks[t] - (byTarget?.[t] ?? score.targetJudgments));
@@ -180,9 +187,29 @@ function runAnneal(
     }
     return missing;
   };
+  let near: NearSeed | undefined;
+  const trackShortage = (score: CandidateScore) => {
+    const missing = shortage(score);
+    if (batch?.onNear && missing > 0 && score.byproductJudgments <= maxByproduct &&
+        (!near || missing < near.missing || (missing === near.missing &&
+          isBetterScore(score, near.score, params.strictNoByproduct, params.objective)))) {
+      near = { grid: grid.slice(), missing, score };
+    }
+    return missing;
+  };
+  const finish = (complete: boolean) => {
+    if (batch?.onNear && near) {
+      // 即便中断也只交还独立的起点，重新全盘核算以消除增量期望的舍入误差。
+      const counts: number[] = [];
+      const score = fastEvaluateMultiGrid(near.grid, context, undefined, expected, counts);
+      const missing = shortage(score, counts);
+      if (missing > 0 && score.byproductJudgments <= maxByproduct) batch.onNear(near.grid, missing, score);
+    }
+    return complete;
+  };
   const energy = (score: CandidateScore, missing: number) =>
     scalarEnergy(score, params.strictNoByproduct, params.objective, maxByproduct) - 1.5 * missing;
-  let bestEnergy = energy(bestScore, shortage(bestScore));
+  let bestEnergy = energy(bestScore, trackShortage(bestScore));
   let curEnergy = bestEnergy;
 
   const bestGrid = grid.slice();
@@ -206,7 +233,7 @@ function runAnneal(
 
   const transition = (nextScore: CandidateScore): boolean => {
     if (nextScore.byproductJudgments > maxByproduct) return false;
-    const missing = shortage(nextScore);
+    const missing = trackShortage(nextScore);
     const nextEnergy = energy(nextScore, missing);
     const delta = nextEnergy - curEnergy;
     const take = delta >= 0 || rand() < Math.exp(delta / temp);
@@ -242,24 +269,38 @@ function runAnneal(
     revert();
     incremental?.rollback();
   };
-  const restoreBest = () => {
-    grid.set(bestGrid);
+  const restart = (seed?: NearSeed) => {
+    grid.set(seed?.grid ?? bestGrid);
     for (let c = 0; c < choices; c++) remaining[c] = bestRemaining[c];
     spare = bestSpare;
     curEnergy = bestEnergy;
+    if (seed) {
+      // 近可行阵可能来自被回滚的试探，重建它的可用库存，保留正式最佳的独立快照。
+      for (let i = 0; i < grid.length; i++) {
+        if (grid[i] === bestGrid[i]) continue;
+        remaining[bestGrid[i]]++;
+        remaining[grid[i]]--;
+        spare += Number(bestGrid[i] > 0) - Number(grid[i] > 0);
+      }
+      curEnergy = energy(seed.score, seed.missing);
+    }
     if (useIncremental) incremental = createIncrementalScorer(grid, context, expected);
   };
 
-  for (let cycle = 0; cycle < cycles; cycle++) {
+  for (let cycle = 0; cycle <= cycles; cycle++) {
     // 第二段从已保存的候选回火。按第一段的典型分差调整，限制极端跳变的影响。
-    if (cycle > 0) restoreBest();
+    // 有逐色缺口时，额外从缺口最小的阵型短程回火一次，仍受同一截止时间约束。
+    const repair = cycle === cycles;
+    if (repair && !near) break;
+    if (cycle > 0) restart(repair ? near : undefined);
     const scale = deltaCount ? Math.min(1.6, Math.max(0.4, deltaSum / deltaCount / 3)) : 1;
-    const startTemp = cycle === 0 ? baseTemp : baseTemp * 0.45 * scale;
-    const cooling = Math.pow(endTemp / startTemp, 1 / stepsPerCycle);
+    const steps = repair ? Math.floor(stepsPerCycle / 4) : stepsPerCycle;
+    const startTemp = cycle === 0 ? baseTemp : baseTemp * (repair ? 0.25 : 0.45) * scale;
+    const cooling = Math.pow(endTemp / startTemp, 1 / steps);
     temp = startTemp;
 
-    for (let step = 0; step < stepsPerCycle; step++) {
-      if ((step & 63) === 0 && stop?.()) return false;
+    for (let step = 0; step < steps; step++) {
+      if ((step & 63) === 0 && stop?.()) return finish(false);
       temp *= cooling;
       const moveType = rand();
 
@@ -321,14 +362,15 @@ function runAnneal(
   }
 
   // 分支多时降低重排频率；大田的全局试探较少，每轮都做一次局部重排。
-  if (!batch || (!large && batch.round % (choices > 5 ? 4 : 2))) return true;
-  if (batch.stop()) return false;
-  restoreBest();
+  if (!batch || (!large && batch.round % (choices > 5 ? 4 : 2))) return finish(true);
+  if (batch.stop()) return finish(false);
+  restart();
   const critical = [false, ...parentColors.map(c => params.recipes.some(r =>
     (batch.minimums?.[r.result] ?? 0) > 0 && (r.parentA === c || r.parentB === c)))];
-  return rearrangeFlowerNeighborhood(params, field, grid, free, remaining, spare, critical, rand, batch.stop,
+  const complete = rearrangeFlowerNeighborhood(params, field, grid, free, remaining, spare, critical, rand, batch.stop,
     changed => {
       const score = evaluate(changed);
-      if (score.byproductJudgments <= maxByproduct && !shortage(score)) onImprove(grid, score);
+      if (score.byproductJudgments <= maxByproduct && !trackShortage(score)) onImprove(grid, score);
     });
+  return finish(complete);
 }

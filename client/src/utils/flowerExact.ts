@@ -11,7 +11,7 @@ import {
 
 // ways[t] 是已处理的颜色共占 t 格的排法数。每增加一种颜色，
 // 从剩余空格中选 k 格，倒序更新以免重复使用同一种颜色。
-function fitsBudget(free: number, caps: number[], total: number, limit: number): boolean {
+function countStates(free: number, caps: number[], total: number, limit: number): number {
   const ways = new Float64Array(total + 1);
   ways[0] = 1;
   let states = 1;
@@ -23,13 +23,15 @@ function fitsBudget(free: number, caps: number[], total: number, limit: number):
         choices = (choices * (free - t - k + 1)) / k;
         const added = ways[t] * choices;
         states += added;
-        if (states > limit) return false;
+        if (states > limit) return Infinity;
         ways[t + k] += added;
       }
     }
   }
-  return true;
+  return states;
 }
+
+const quickLimit = (area: number) => Math.min(15_000, Math.floor(180_000 / area));
 
 function exactSpace(params: SolveMultiRecipeParams, limit: number) {
   const { rows, cols, family, recipes, quantityMode } = params;
@@ -45,13 +47,14 @@ function exactSpace(params: SolveMultiRecipeParams, limit: number) {
   const total = quantityMode === 'auto_split'
     ? Math.max(0, Math.min(free.length, Math.floor(params.totalCount))) : free.length;
   const caps = parentColors.map(c => quantityMode === 'fixed_pair' ? Math.floor(params.colorCounts[c] ?? 4) : total);
-  if (!fitsBudget(free.length, caps, total, limit)) return null;
+  const states = countStates(free.length, caps, total, limit);
+  if (states > limit) return null;
 
   const ctx = createFastMultiEvalContext(
     rows, cols, params.boundaryMode === 'open_grass', family, parentColors,
     new Set(targetColors), params.effectiveRate, params.targetRanks, params.recipes[0]?.id,
   );
-  return { grid, free, parentColors, caps, total, ctx };
+  return { grid, free, parentColors, caps, total, ctx, states };
 }
 
 /** 保持 QUICK 和原 DEEP 的枚举顺序。完整遍历后另报未经过滤的主目标上界，即使没有改善。 */
@@ -63,7 +66,7 @@ export function exactFlowerCandidate(
   stop?: () => boolean,
 ): SolveMultiRecipeResult['cells'] | null {
   const { rows, cols, family, strictNoByproduct, objective } = params;
-  const limit = Math.min(15_000, Math.floor(180_000 / (rows * cols))) * (mode === 'deep' ? 10 : 1);
+  const limit = quickLimit(rows * cols) * (mode === 'deep' ? 10 : 1);
   const space = exactSpace(params, limit);
   if (!space || space.total < 2) return null;
   const { grid, free, parentColors, caps, total, ctx } = space;
@@ -194,7 +197,14 @@ interface FlowerExactOptions {
   /** 只可使用满足全部硬约束的主目标值，尚无可行解时传 -Infinity。 */
   lowerBound: () => number;
   minimumYield?: number;
+  /** 下限与 getMultiRecipeTopology(...).targetColors 同序。 */
+  minimums?: readonly number[];
+  minChecks?: readonly number[];
   maxByproduct?: number;
+  /** 仅首次进入较大的精确搜索且尚无可行解时尝试，时间仍计入同一次请求。 */
+  warmStart?: () => void;
+  /** 在 stop 检查前暴露当前位置。游标会复用，保留断点时须立即复制 depth 和 choices。 */
+  onCursor?: (cursor: FlowerExactCursor) => void;
   stop: () => boolean;
   resume?: FlowerExactCursor;
 }
@@ -202,7 +212,10 @@ interface FlowerExactOptions {
 /** 只证明固定地形的主目标。首轮枚举之外按可行状态数和整盘复核成本决定是否启动。 */
 export function searchFlowerExact(
   params: SolveMultiRecipeParams,
-  { consider, lowerBound, minimumYield = 0, maxByproduct = Infinity, stop, resume }: FlowerExactOptions,
+  {
+    consider, lowerBound, minimumYield = 0, minimums = [], minChecks = [], maxByproduct = Infinity,
+    warmStart, onCursor, stop, resume,
+  }: FlowerExactOptions,
 ): { status: 'skipped' | 'complete' | 'interrupted'; cursor?: FlowerExactCursor } {
   // 包含普通 4×4 双亲和 5×5 自交田。未剪枝的状态数只决定能否进入，运行时间仍受 stop 限制。
   const limit = Math.min(50_000_000, Math.floor(1_000_000_000 / (params.rows * params.cols)));
@@ -223,17 +236,35 @@ export function searchFlowerExact(
   }
   const allowed = params.strictNoByproduct ? 0 : maxByproduct;
   const checkProducts = Number.isFinite(allowed) && ctx.pairRel.includes(2);
+  // 每次判定只能产出一种目标色，且最终胜出概率至多为 p。逐色向上取整后
+  // 再相加，保留比验收更宽的浮点余量，避免剪掉贴近下限的解。
+  let requiredChecks = 0;
+  for (let t = 0; t < ctx.targetCount; t++) {
+    const floor = minimums[t] ?? 0;
+    requiredChecks += Math.max(minChecks[t] ?? 0, Math.ceil((floor - 1e-8) / ctx.slots.rate));
+  }
   const cannotTie = () => {
     const bound = lowerBound();
-    if (!(bound > 0) && !minimumYield && !checkProducts) return false;
+    if (!(bound > 0) && !minimumYield && !requiredChecks && !checkProducts) return false;
     const { judgments, expectedYield, forcedByproducts } = upperBound(grid, depth, remaining);
     // 保留同档候选，另留浮点上界舍入余量。
-    if (forcedByproducts > allowed || expectedYield + 1e-8 < minimumYield) return true;
+    if (judgments < requiredChecks || forcedByproducts > allowed || expectedYield + 1e-8 < minimumYield) return true;
     return params.objective === 'max_expected' ? expectedYield + 1e-6 + 1e-8 < bound : judgments < bound;
   };
+  const cursor = { depth, choices };
+  const paused = () => {
+    cursor.depth = depth;
+    onCursor?.(cursor);
+    return stop();
+  };
+  if (!resume && warmStart && space.states > quickLimit(grid.length) * 10 &&
+      (minimumYield > 0 || minimums.some(n => n > 0)) && lowerBound() === -Infinity && !cannotTie()) {
+    if (paused()) return { status: 'interrupted', cursor };
+    warmStart();
+  }
   let visited = 0;
   for (;;) {
-    if ((visited++ & 63) === 0 && stop()) return { status: 'interrupted', cursor: { depth, choices } };
+    if ((visited++ & 63) === 0 && paused()) return { status: 'interrupted', cursor };
     if (depth === order.length || !remaining) {
       consider(grid, fastEvaluateMultiGrid(grid, ctx));
     } else if (choices[depth] || !cannotTie()) {

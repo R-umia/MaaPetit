@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { useFlowerSolver } from '@/hooks/useFlowerSolver';
-import { FlowerSolverWorker } from '@/services/flowerSolverWorker';
+import { FlowerSolverWorker, type FlowerSolution } from '@/services/flowerSolverWorker';
 import { getFamilyRecipes, solveMultiRecipeFlowerLayout, type SolveMultiRecipeParams } from '@/utils/flowerHybrid';
 import type { FlowerCheckpoint, FlowerMinimums, FlowerProgress, FlowerResume } from '@/utils/flowerSearch';
 import { FLOWER_SECONDS_KEY, flowerInputKey, loadFlowerSeconds } from '@/utils/flowerTimeBudget';
@@ -44,11 +44,26 @@ class TestWorker {
   }
 }
 
+// Worker 入口只注册一次。双向都走结构化克隆，避免共享搜索栈掩盖漏发断点。
+const scope = {
+  onmessage: (_event: { data: FlowerRequest }) => { throw new Error('worker did not register'); },
+  postMessage: (_message: FlowerReply) => {},
+};
+async function connectWorker(deliver: (worker: TestWorker, data: FlowerReply) => void) {
+  vi.stubGlobal('self', scope);
+  await import('@/workers/flowerSolver.worker');
+  return (worker: TestWorker) => {
+    scope.postMessage = message => deliver(worker, structuredClone(message));
+    scope.onmessage({ data: structuredClone(worker.lastRequest) });
+  };
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('Worker', TestWorker);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -61,26 +76,75 @@ describe('flower solver worker', () => {
     const queue = new FlowerSolverWorker(publish, fallback);
     const input = { ...params, cols: 3 };
     const replies: FlowerReply[] = [];
-    const scope = {
-      onmessage: (_event: { data: FlowerRequest }) => { throw new Error('worker did not register'); },
-      postMessage: (message: FlowerReply) => {
-        const data = structuredClone(message);
-        replies.push(data);
-        workers[0].onmessage({ data });
-      },
-    };
-    vi.stubGlobal('self', scope);
-    await import('@/workers/flowerSolver.worker');
+    const dispatch = await connectWorker((worker, data) => {
+      replies.push(data);
+      worker.onmessage({ data });
+    });
     queue.run(input);
     vi.advanceTimersByTime(75);
     const w = workers[0];
-    scope.onmessage({ data: structuredClone(w.lastRequest) });
+    dispatch(w);
     const quick = publish.mock.lastCall![0].layout;
     queue.run(input, quick);
-    scope.onmessage({ data: structuredClone(w.lastRequest) });
+    dispatch(w);
     expect(replies.map(r => r.kind)).toEqual(['quick', 'progress', 'checkpoint', 'complete']);
     expect(publish).toHaveBeenCalledTimes(2);
     expect(publish.mock.lastCall![0].search.progress.proof).toBe('optimal');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    { phase: 'exact', input: { ...params, rows: 4, cols: 4, quantityMode: 'unlimited' as const } },
+    {
+      phase: 'search',
+      input: { ...params, rows: 7, cols: 7, boundaryMode: 'walled' as const, colorCounts: { orange: 10, white: 15 } },
+    },
+  ])('resumes $phase from the latest checkpoint after consecutive late completions', async ({ phase, input }) => {
+    const publish = vi.fn<(result: FlowerSolution) => void>();
+    const queue = new FlowerSolverWorker(publish, fallback);
+    const checkpoints: FlowerCheckpoint[] = [];
+    let late = true;
+    let clock = 0;
+    const dispatch = await connectWorker((worker, data) => {
+      if (data.kind === 'checkpoint') checkpoints.push(data.result);
+      const request = worker.lastRequest;
+      if (late && data.kind === 'complete' && request.mode === 'deep') clock = request.deadline;
+      worker.onmessage({ data });
+    });
+    queue.run(input);
+    vi.advanceTimersByTime(75);
+    dispatch(workers[0]);
+    let result = publish.mock.lastCall![0];
+    const quick = result.layout;
+    // 基线就绪后每次查看时钟前进一格。只推迟前两次完成消息，进度和复核结果按原顺序送达。
+    vi.spyOn(Date, 'now').mockImplementation(() => checkpoints.length ? ++clock : clock);
+    for (let i = 0; i < 3; i++) {
+      late = i < 2;
+      const previous = result.search?.resume;
+      checkpoints.length = 0;
+      queue.run(input, result.layout, { seconds: 1, quick, resume: previous });
+      const worker = workers[i];
+      dispatch(worker);
+      expect(publish).toHaveBeenCalledTimes(i + 2);
+      result = publish.mock.lastCall![0];
+      const current = result.search?.resume;
+      expect(result.search?.progress?.phase).toBe(phase);
+      if (late) {
+        expect(worker.terminate).toHaveBeenCalledOnce();
+        expect(result.search?.progress?.timedOut).toBe(true);
+        expect(result.layout).toEqual(checkpoints.at(-1)?.layout);
+        expect(current).toEqual(checkpoints.at(-1)?.resume);
+      } else expect(worker.terminate).not.toHaveBeenCalled();
+      const first = checkpoints[0].resume;
+      if (phase === 'exact') {
+        expect(first?.cursor).toEqual(previous?.cursor);
+        expect(current?.cursor?.choices).toBeInstanceOf(Uint8Array);
+        expect(current?.cursor).not.toEqual(previous?.cursor);
+      } else {
+        expect(first?.nextSeed).toBe(previous?.nextSeed ?? 0);
+        expect(current?.nextSeed).toBeGreaterThan(previous?.nextSeed ?? 0);
+      }
+    }
     expect(vi.getTimerCount()).toBe(0);
   });
 

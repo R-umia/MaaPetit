@@ -1,12 +1,15 @@
 import { exploreFlowerBatch } from './flowerAnneal';
-import { flowerCandidates, matchesFlowerTerrain, type FlowerCandidate, type FlowerMinimums } from './flowerCandidates';
+import {
+  exceedsStockYield, flowerCandidates, matchesFlowerInput, type FlowerCandidate, type FlowerMinimums,
+} from './flowerCandidates';
 import { searchFlowerExact, type FlowerExactCursor } from './flowerExact';
 import {
-  FlowerSearchInterrupted, flowerBudget,
+  FlowerSearchInterrupted, flowerBudget, summarizeFlowerLayout,
   type SolveMultiRecipeParams as Params, type SolveMultiRecipeResult as Layout,
 } from './flowerHybrid';
+import { flowerPatterns } from './flowerPatterns';
 import { polishFlowerLayout, refinePairs, solveFlowerPlan } from './flowerSolver';
-import { flowerInputKey } from './flowerTimeBudget';
+import { DEFAULT_FLOWER_SECONDS, flowerInputKey } from './flowerTimeBudget';
 
 export { inspectFlowerLayout } from './flowerSolver';
 export type { FlowerCandidate, FlowerMinimums } from './flowerCandidates';
@@ -18,6 +21,7 @@ export interface FlowerProgress {
   feasible: boolean;
   baselineReady: boolean;
   timedOut: boolean;
+  protection?: ReturnType<typeof flowerCandidates>['protection'];
 }
 
 /** 只保留一次同输入的断点。不保存可变网格、回调或时钟。 */
@@ -28,8 +32,12 @@ export interface FlowerResume {
   cursor?: FlowerExactCursor;
   rounds: number;
   nextSeed: number;
+  patternIndex?: number;
   peak: number;
   seeds: Layout[];
+  // 只有尚未找到达标阵型时才保留独立对照路径与修复起点。
+  alternate?: { best: Layout; peak: number; nextSeed: number; seeds: Layout[] };
+  near?: { layout: Layout; missing: number }[];
 }
 
 export interface FlowerCheckpoint {
@@ -63,6 +71,14 @@ function extend(field: Layout, limit: number, vertical: boolean): Layout {
   return { ...field, rows, cols, cells, obstacles: Array<boolean>(rows * cols).fill(false) };
 }
 
+// 将时间上限换算成允许连续无改善的轮数。中等画布的单轮步数较少，给它更多重启机会。
+// 不限空间和大田曾在上千轮后再次改善，用户主动延长时间时对这些输入放宽早停。
+function stagnantRounds(area: number, unbounded: boolean, budgetMs: number) {
+  const scale = Math.max(1, budgetMs / (DEFAULT_FLOWER_SECONDS * 1000));
+  const rounds = area >= 100 && area <= 260 ? 192 : 96;
+  return Math.ceil(rounds * (area >= 100 || unbounded ? scale ** 2 : scale));
+}
+
 /** QUICK 仅用于重建完整 DEEP 保护条件，initial 是本次点击前必须能恢复的方案。 */
 export function searchFlowerPlan(input: Params, initial: Layout, options: SearchOptions): FlowerCheckpoint {
   const params = flowerBudget(input);
@@ -90,11 +106,11 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
   const timeout = () => ({ layout: initial, progress: { ...progress, timedOut: true }, resume: saved });
   if (params.insufficient || !params.recipes.length) return { layout: initial, progress };
   if (stop()) return timeout();
-  // 复用接口的调用方也必须绑定原始地形，不能在旧画布上给新问题出具证明。
-  if (!matchesFlowerTerrain(params, initial) ||
-      (options.quick && !matchesFlowerTerrain(params, options.quick)) ||
-      (saved && !matchesFlowerTerrain(params, saved.baseline))) {
-    throw new RangeError('Flower layout does not match the requested terrain');
+  // 复用接口也必须绑定原始地形和库存，不能在旧画布上给新问题出具证明。
+  if (!matchesFlowerInput(params, initial) ||
+      (options.quick && options.quick !== initial && !matchesFlowerInput(params, options.quick)) ||
+      (saved && !matchesFlowerInput(params, saved.baseline))) {
+    throw new RangeError('Flower layout does not match the requested terrain or inventory');
   }
 
   let fork = saved?.fork;
@@ -112,29 +128,55 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
 
   const pool = flowerCandidates(params, baseline, initial, options.minimums ?? {}, options.onCandidate, saved?.peak);
   const seeds = saved?.seeds.slice() ?? [];
-  const remember = (layout: Layout) => {
+  const remember = (seeds: Layout[], layout: Layout) => {
     seeds.push(layout);
     if (seeds.length > 5) seeds.shift();
   };
   let cursor = saved?.cursor;
   let nextSeed = saved?.nextSeed ?? 0;
+  let patternIndex = saved?.patternIndex ?? 0;
+  const near = saved?.near?.slice() ?? [];
+  const otherSeeds = saved?.alternate?.seeds.slice() ?? [];
+  let otherSeed = saved?.alternate?.nextSeed ?? 0;
+  // 对照路径只去掉用户期望下限，保留 DEEP 的全部保护条件。不能让其未达标
+  // 的改进直接发布，也不能让正式池拒收的试探改变这条路径的回火与续算起点。
+  const alternate = pool.minTotal && !pool.best ? flowerCandidates(
+    params, baseline, saved?.alternate?.best ?? initial, {}, candidate => {
+      const checked = pool.verify(candidate.layout);
+      if (checked) pool.save(checked);
+    }, saved?.alternate?.peak,
+  ) : undefined;
   progress.baselineReady = true;
+  progress.protection = pool.protection;
   progress.phase = params.spaceMode === 'custom' && !nextSeed ? 'exact' : 'search';
   const snapshot = (): FlowerCheckpoint => ({
     layout: pool.best?.layout ?? initial,
     progress: { ...progress, feasible: !!pool.best },
     resume: progress.proof ? undefined : {
-      key, baseline, fork, rounds: progress.rounds, nextSeed, cursor, peak: pool.peak, seeds: seeds.slice(),
+      key, baseline, fork, rounds: progress.rounds, nextSeed, patternIndex, peak: pool.peak, seeds: seeds.slice(),
+      cursor: cursor && { depth: cursor.depth, choices: cursor.choices.slice() },
+      near: !pool.best && near.length ? near.slice() : undefined,
+      alternate: !pool.best && alternate?.best ? {
+        best: alternate.best.layout, peak: alternate.peak, nextSeed: otherSeed, seeds: otherSeeds.slice(),
+      } : undefined,
     },
   });
   let published: FlowerCandidate | undefined | null = null;
+  let lastCheckpoint = start;
   report = () => {
-    if (pool.best !== published) {
+    // 即使最佳布局不变，完成消息也可能迟到。定期保存同一时点的布局和游标。
+    if (pool.best !== published || lastReport - lastCheckpoint >= 500) {
       published = pool.best;
+      lastCheckpoint = lastReport;
       options.onCheckpoint?.(snapshot());
     } else options.onProgress?.({ ...progress, feasible: !!pool.best });
   };
   report();
+
+  if (!pool.best && exceedsStockYield(params, pool.minTotal)) {
+    progress.proof = 'infeasible';
+    return snapshot();
+  }
 
   if (progress.phase === 'exact') {
     // 旧枚举的无约束上界仅在已达到时足以证明，否则按现在的保护条件重新定界。
@@ -142,6 +184,17 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
       searchFlowerExact({ ...params, rows: baseline.rows, cols: baseline.cols, obstacles: baseline.obstacles }, {
         resume: cursor, stop, consider: pool.considerGrid(baseline), lowerBound: pool.lowerBound,
         minimumYield: pool.minTotal, maxByproduct: pool.maxByproduct,
+        minChecks: pool.minChecks, minimums: pool.floors,
+        onCursor: value => { cursor = value; },
+        warmStart: () => {
+          for (let round = 0; round < 3 && !pool.best && !stop(); round++) {
+            exploreFlowerBatch(params, baseline, {
+              round, stop, consider: pool.considerGrid(baseline), maxByproduct: pool.maxByproduct,
+              minChecks: pool.minChecks, minimums: options.minimums,
+            });
+          }
+          if (pool.best) report();
+        },
       });
     if (exact.status === 'complete') {
       progress.proof = pool.best ? 'optimal' : 'infeasible';
@@ -156,46 +209,78 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
     report();
   }
 
+  const considerStart = (layout: Layout, rememberSeed: boolean) => {
+    const checked = pool.verify(layout);
+    if (checked) {
+      pool.save(checked);
+      if (rememberSeed) remember(seeds, checked.layout);
+    } else if (alternate) {
+      const candidate = alternate.verify(layout);
+      if (candidate) {
+        alternate.save(candidate);
+        if (rememberSeed) remember(otherSeeds, candidate.layout);
+      }
+    }
+  };
   if (fork && !stop()) {
     const start = fork;
     fork = undefined;
-    const alternative = polishFlowerLayout(params, start, stop);
-    const checked = pool.verify(alternative);
-    if (checked) {
-      pool.save(checked);
-      remember(checked.layout);
-    }
+    considerStart(polishFlowerLayout(params, start, stop), true);
   }
 
-  // 完整批次使用固定的种子序列。续算从下一个种子开始，保护基线不随本轮提升改变。
-  const large = baseline.cells.length > 260;
-  const until = progress.rounds + (large ? 12 : 64);
+  if (params.spaceMode === 'unbounded' && !nextSeed && !stop()) {
+    // 固定构造起点，短时间片内已复核的条带在续算时不再重复评分。
+    let index = 0;
+    for (const pattern of flowerPatterns(params, baseline, pool.maxSide)) {
+      if (index++ < patternIndex) continue;
+      if (stop()) break;
+      considerStart(pattern, false);
+      patternIndex = index;
+    }
+    report();
+  }
+
+  // 固定输入下按轮次决定起点。时间上限只影响搜索深度，不改变前面批次的顺序。
+  const patience = stagnantRounds(baseline.cells.length, params.spaceMode === 'unbounded', options.deadline - start);
   let lastImprovement = progress.rounds;
-  while (progress.rounds < until && !stop()) {
-    // 时间片可能短于一轮。已试探的种子不再重播，界面只累计完整轮数。
-    const round = nextSeed++;
+  while (!stop()) {
     const before = pool.best;
-    let field = before?.layout ?? baseline;
+    const compare = !before && alternate && otherSeed < nextSeed;
+    const path = compare ? alternate : pool;
+    const starts = compare ? otherSeeds : seeds;
+    // 时间片可能短于一轮。已试探的种子不再重播，界面只累计完整轮数。
+    const round = compare ? otherSeed++ : nextSeed++;
+    const previous = path.best;
+    let field = previous?.layout ?? baseline;
     if (round % 3 === 2) field = baseline;
-    if (seeds.length && round % 5 === 3) field = seeds[Math.floor(round / 5) % seeds.length];
+    if (starts.length && round % 5 === 3) field = starts[Math.floor(round / 5) % starts.length];
+    if (!compare && !before && near.length && round % 3 === 1) {
+      field = near[Math.floor(round / 3) % near.length].layout;
+    }
     if (params.spaceMode === 'unbounded' && round % 8 === 1) {
       field = extend(field, pool.maxSide, round % 16 === 1);
     }
     const complete = exploreFlowerBatch(params, field, {
-      round, stop, consider: pool.considerGrid(field), maxByproduct: pool.maxByproduct,
-      minChecks: pool.minChecks, minimums: options.minimums,
+      round, stop, consider: path.considerGrid(field), maxByproduct: path.maxByproduct,
+      minChecks: path.minChecks, minimums: compare ? undefined : options.minimums,
+      onNear: compare || before ? undefined : (grid, missing) => {
+        if (pool.best || near.some(seed => Math.abs(seed.missing - missing) < 1e-10)) return;
+        const cells = Array.from(grid, v => v > 0 ? { family: params.family, color: field.parentColors[v - 1] } : null);
+        near.push({ layout: { ...field, cells, ...summarizeFlowerLayout(params, cells) }, missing });
+        near.sort((a, b) => a.missing - b.missing);
+        if (near.length > 3) near.pop();
+      },
     });
     if (!complete) break;
     progress.rounds++;
-    if (pool.best && pool.best !== before) {
-      lastImprovement = progress.rounds;
-      const improved = pool.best.layout;
-      if (!stop()) refinePairs(params, improved, pool.considerGrid(improved), stop);
-      remember(pool.best.layout);
+    if (path.best && path.best !== previous) {
+      const improved = path.best.layout;
+      if (!stop()) refinePairs(params, improved, path.considerGrid(improved), stop);
+      remember(starts, path.best.layout);
     }
-    const stagnant = progress.rounds - lastImprovement;
-    if (large && stagnant >= 4) break;
-    if (Date.now() - start >= 1500 && stagnant >= (large ? 1 : 16)) break;
+    if (pool.best !== before) lastImprovement = progress.rounds;
+    // 尚无可行解时保留整个时间片。已达标时只在连续多轮无改善后提前结束。
+    if (pool.best && progress.rounds - lastImprovement >= patience) break;
   }
   progress.timedOut = stop();
   return snapshot();
