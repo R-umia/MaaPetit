@@ -38,7 +38,7 @@ export function useFlowerOptimization(params: SolveMultiRecipeParams, manual: bo
   const current = useMemo(() => ready ? inspectFlowerLayout(params, layout) : null, [ready, params, layout]);
   const before = useMemo(() => previous && outcome === 'applied' ? inspectFlowerLayout(params, previous) : null,
     [params, previous, outcome]);
-  const unmet = current && params.recipes.some(({ result }, i) =>
+  const unmet = current && !solver.unavailable && params.recipes.some(({ result }, i) =>
     current.expected[i] + 1e-10 < (minimums[result] ?? 0));
   return { ...solver, seconds, setSeconds, saveFailed, minimums, setMinimum, current, before, unmet };
 }

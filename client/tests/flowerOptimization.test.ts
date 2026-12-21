@@ -22,6 +22,7 @@ const previousLanguage = i18n.language;
 
 class TestWorker {
   onmessage!: (message: { data: FlowerReply }) => void;
+  onerror!: () => void;
   postMessage = vi.fn<(request: FlowerRequest) => void>();
   terminate = vi.fn();
   constructor() { worker = this; }
@@ -121,6 +122,12 @@ it('distinguishes a shortfall from proven infeasibility and removes stale proof 
   expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.deep.infeasible'));
   expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.deep.protection'));
   expect(button('optimizeLayout')).toBeDefined();
+  act(() => button('optimizeLayout')!.click());
+  act(() => button('cancelOptimization')!.click());
+  act(() => minimum.input('999'));
+  expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.infeasible'));
+  expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.protection'));
+  expect(button('optimizeLayout')).toBeUndefined();
 });
 
 it.each([null, 'infeasible'] as const)('keeps a layout meeting the yield floor when replacements fail extra safeguards (%s)', proof => {
@@ -142,9 +149,7 @@ it.each([null, 'infeasible'] as const)('keeps a layout meeting the yield floor w
   expect(text).toContain(`${i18n.t('flowerWorkbench.targetJudgments')} ≥ 34`);
 });
 
-it('shows a drop in one color even when both check counts are unchanged and another color meets its floor', () => {
-  act(() => inputs('minimum')[0].input('1.39'));
-  act(() => button('optimizeLayout')!.click());
+function improvedReply() {
   const job = worker.last;
   if (job.mode !== 'deep') throw new Error('Expected manual optimization');
   const { id, inputKey, baseline } = job;
@@ -153,8 +158,17 @@ it('shows a drop in one color even when both check counts are unchanged and anot
   const layout = { ...baseline, cells };
   const protection = { checks: [20, 14], blocked: 0, isolated: 0, byproducts: 0, keepOriginal: false };
   const progress = { phase: 'search', rounds: 8, feasible: true, baselineReady: true, timedOut: true, protection, proof: null } as const;
-  const resume = { key: inputKey, baseline, rounds: 8, nextSeed: 8, peak: inspectFlowerLayout(job.params, layout).score.expectedYield, seeds: [] };
-  worker.send({ id, inputKey, sequence: 1, kind: 'complete', result: { layout, progress, resume } });
+  const resume = {
+    key: inputKey, baseline, layoutKey: 'mock', rounds: 8, nextSeed: 8,
+    peak: inspectFlowerLayout(job.params, layout).score.expectedYield, seeds: [],
+  };
+  return { id, inputKey, sequence: 1, kind: 'complete', result: { layout, progress, resume } } satisfies FlowerReply;
+}
+
+it('shows a drop in one color even when both check counts are unchanged and another color meets its floor', () => {
+  act(() => inputs('minimum')[0].input('1.39'));
+  act(() => button('optimizeLayout')!.click());
+  worker.send(improvedReply());
   const table = dom.document.body.elements('table').find(el => el.textContent.includes(i18n.t('flowerWorkbench.deep.comparison')))!;
   const rows = table.elements('tr');
   expect(rows[2].elements('td').map(el => el.textContent)).toEqual(['20 → 20', '1.3887 → 1.3918']);
@@ -162,4 +176,68 @@ it('shows a drop in one color even when both check counts are unchanged and anot
   expect(rows[3].elements('strong')[1].className).toContain('text-warning');
   expect(button('deep.resume')).toBeDefined();
   expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.deep.optimal'));
+});
+
+it.each(['cancel', 'minimum'])('ignores a queued completion when %s changes before React commits', action => {
+  act(() => inputs('minimum')[0].input('1.39'));
+  act(() => button('optimizeLayout')!.click());
+  const reply = improvedReply();
+  act(() => {
+    // The worker finished, but the user can still act on the previous frame.
+    worker.onmessage({ data: reply });
+    if (action === 'cancel') button('cancelOptimization')!.click();
+    else inputs('minimum')[1].input('0.959');
+  });
+  expect(button('optimizeLayout')).toBeDefined();
+  expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.optimizationApplied'));
+  expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.useCurrent', { value: '0.9594' }));
+  act(() => button('optimizeLayout')!.click());
+  expect(worker.last).toMatchObject({
+    baseline: reply.result.resume.baseline,
+    minimums: action === 'cancel' ? { cream: 1.39 } : { cream: 1.39, blush: 0.959 },
+    resume: undefined,
+  });
+});
+
+it.each(['clearGarden', 'qtyModeAutoSplit'])('discards a queued completion when the user selects %s', action => {
+  act(() => button('optimizeLayout')!.click());
+  const reply = improvedReply();
+  act(() => {
+    worker.onmessage({ data: reply });
+    button(action)!.click();
+  });
+  expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.optimizationApplied'));
+  expect(button('deep.resume')).toBeUndefined();
+  act(() => vi.advanceTimersByTime(75));
+  if (action === 'clearGarden') {
+    expect(button('reSolveBtn')).toBeDefined();
+    expect(worker.postMessage).toHaveBeenCalledTimes(2);
+  } else {
+    expect(worker.last).toMatchObject({ mode: 'quick', params: { quantityMode: 'auto_split' } });
+  }
+});
+
+it('keeps the last reviewed layout and cursor without replaying the previous outcome after cancelling a continuation', () => {
+  act(() => inputs('minimum')[0].input('1.39'));
+  act(() => button('optimizeLayout')!.click());
+  const reply = improvedReply();
+  worker.send(reply);
+  expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.timeUp'));
+  act(() => button('deep.resume')!.click());
+  act(() => button('cancelOptimization')!.click());
+  for (const key of ['deep.timeUp', 'optimizationApplied', 'deep.comparison']) {
+    expect(dom.document.body.textContent).not.toContain(i18n.t(`flowerWorkbench.${key}`));
+  }
+  act(() => button('deep.resume')!.click());
+  expect(worker.last).toMatchObject({ baseline: reply.result.layout, resume: reply.result.resume });
+});
+
+it('hides inactive floor warnings with their controls when the worker fails', () => {
+  act(() => inputs('minimum')[0].input('999'));
+  expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.reference'));
+  act(() => button('optimizeLayout')!.click());
+  act(() => worker.onerror());
+  expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.optimizationUnavailable'));
+  expect(inputs('minimum')).toHaveLength(0);
+  expect(dom.document.body.textContent).not.toContain(i18n.t('flowerWorkbench.deep.reference'));
 });

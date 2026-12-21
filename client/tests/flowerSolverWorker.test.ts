@@ -396,6 +396,31 @@ describe('flower solver budget and continuation', () => {
     }
   });
 
+  it('keeps queued progress and results out of an immediate restart with the same inputs', async () => {
+    const hook = await mount();
+    const { flushSync } = await import('react-dom');
+    try {
+      act(hook.state.optimize);
+      const w = workers[0];
+      act(() => {
+        w.reply(checkpoint, 1, 'checkpoint');
+        w.reply(checkpoint, 2);
+        flushSync(hook.state.cancel);
+        flushSync(hook.state.optimize);
+      });
+      expect(hook.state.layout).toBe(layout);
+      expect(hook.state.optimizing).toBe(true);
+      expect(hook.state.progress).toBeNull();
+      const next = workers[1];
+      expect(next.lastRequest).toMatchObject({ mode: 'deep', baseline: layout, resume: undefined });
+      act(() => next.reply(checkpoint));
+      expect(hook.state.layout).toBe(changed);
+      expect(hook.state.outcome).toBe('applied');
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   it('discards a late result on manual editing, input changes or unmount', async () => {
     const hook = await mount();
     try {
