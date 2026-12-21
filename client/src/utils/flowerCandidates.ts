@@ -1,3 +1,4 @@
+import type { ConsiderFlowerGrid } from './flowerAnneal';
 import {
   createFastMultiEvalContext,
   CUSTOM_GARDEN_MAX_SIZE,
@@ -166,16 +167,21 @@ export function flowerCandidates(
   }
 
   // 复用一份逐色缓冲，在指定下限但尚无可行解时，避免为所有落选试探构造对象和 perCell。
-  function considerGrid(field: Layout) {
+  function considerGrid(field: Layout): ConsiderFlowerGrid {
     const { rows, cols, boundaryMode } = field;
     const ctx = minTotal > 0 ? createFastMultiEvalContext(
       rows, cols, boundaryMode === 'open_grass', params.family, parentColors, new Set(targetColors),
       params.effectiveRate, params.targetRanks, params.recipes[0]?.id,
     ) : undefined;
     const expected: number[] = [];
-    return (grid: Int8Array, score: CandidateScore) => {
+    return (grid, score, checks, estimate) => {
       if (!legalScore(score) || !competitive(score)) return false;
       if (ctx) {
+        // 即使没有落点竞争，每色期望也至多为判定数乘成功率。复用试探时已有的
+        // 逐色判定，只有可能达标时才重算实际期望，不能用判定数代替验收。
+        if (checks && floors.some((floor, i) =>
+          checks[i] < minChecks[i] || checks[i] * ctx.slots.rate + 1e-8 < floor)) return false;
+        if (estimate && floors.some((floor, i) => estimate[i] + 1e-8 < floor)) return false;
         fastEvaluateMultiGrid(grid, ctx, undefined, expected);
         if (!yieldsEnough(expected)) return false;
       }

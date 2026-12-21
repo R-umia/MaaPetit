@@ -81,6 +81,34 @@ describe('flower exploration batches', () => {
     expect(seen).toBeGreaterThan(23);
   });
 
+  it('can observe per-color yields without changing the alternate annealing path', () => {
+    const params = { ...base, rows: 17, cols: 17 };
+    const field = solveMultiRecipeFlowerLayout(params);
+    const ctx = createFastMultiEvalContext(field.rows, field.cols, false, params.family, field.parentColors,
+      new Set(['cream', 'blush']), params.effectiveRate, params.targetRanks);
+    function run(observeFloors?: number[]) {
+      const trace: string[] = [];
+      let seen = 0;
+      exploreFlowerBatch(params, field, {
+        round: 0, minChecks: [3, 4], observeFloors, stop: () => false,
+        consider(grid, score, counts, estimate) {
+          if (seen++ % 29) return false;
+          trace.push(grid.join('') + '/' + score.expectedYield);
+          if (observeFloors) {
+            const expected: number[] = [], checks: number[] = [];
+            fastEvaluateMultiGrid(grid, ctx, undefined, expected, checks);
+            expect(counts).toEqual(checks);
+            expected.forEach((v, i) => expect(estimate?.[i]).toBeCloseTo(v, 9));
+          }
+          return true;
+        },
+      });
+      expect(trace.length).toBeGreaterThan(2);
+      return trace;
+    }
+    expect(run([0.48, 0.64])).toEqual(run());
+  });
+
   it('does not replace a per-color minimum with total yield or judgment count', () => {
     // One red plant can contribute at most 7 outgoing and 8 incoming checks for blush.
     const params = { ...base, colorCounts: { ...base.colorCounts, red: 1 } };

@@ -1,4 +1,4 @@
-import { exploreFlowerBatch } from './flowerAnneal';
+import { exploreFlowerBatch, type ConsiderFlowerGrid } from './flowerAnneal';
 import {
   exceedsStockYield, flowerCandidates, matchesFlowerInput, type FlowerCandidate, type FlowerMinimums,
 } from './flowerCandidates';
@@ -168,10 +168,8 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
   // 对照路径只去掉用户期望下限，保留 DEEP 的全部保护条件。不能让其未达标
   // 的改进直接发布，也不能让正式池拒收的试探改变这条路径的回火与续算起点。
   const alternate = pool.minTotal && !pool.best ? flowerCandidates(
-    params, baseline, saved?.alternate?.best ?? initial, {}, candidate => {
-      const checked = pool.verify(candidate.layout);
-      if (checked) pool.save(checked);
-    }, saved?.alternate?.peak, saved?.alternate?.ties,
+    params, baseline, saved?.alternate?.best ?? initial, {}, undefined,
+    saved?.alternate?.peak, saved?.alternate?.ties,
   ) : undefined;
   progress.baselineReady = true;
   progress.protection = pool.protection;
@@ -302,6 +300,17 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
     }
     const compare = !before && alternate && otherSeed < nextSeed;
     const path = compare ? alternate : pool;
+    // 对照阵总分更高也可能未达到逐色下限。两池独立筛选每次试探，
+    // 只将正在搜索的路径的决定交还给退火和双格精修。
+    const considerGrid = (layout: Layout): ConsiderFlowerGrid => {
+      const constrained = pool.considerGrid(layout);
+      if (!compare) return constrained;
+      const unconstrained = path.considerGrid(layout);
+      return (grid, score, checks, expected) => {
+        constrained(grid, score, checks, expected);
+        return unconstrained(grid, score);
+      };
+    };
     const starts = compare ? otherSeeds : seeds;
     // 时间片可能短于一轮。已试探的种子不再重播，界面只累计完整轮数。
     const round = compare ? otherSeed++ : nextSeed++;
@@ -316,8 +325,9 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
       field = extend(field, pool.maxSide, round % 16 === 1);
     }
     const complete = exploreFlowerBatch(params, field, {
-      round, stop, consider: path.considerGrid(field), maxByproduct: path.maxByproduct,
+      round, stop, consider: considerGrid(field), maxByproduct: path.maxByproduct,
       minChecks: path.minChecks, minimums: compare ? undefined : options.minimums,
+      observeFloors: compare ? pool.floors : undefined,
       onNear: compare || before ? undefined : (grid, missing) => {
         if (pool.best || near.some(seed => Math.abs(seed.missing - missing) < 1e-10)) return;
         const cells = Array.from(grid, v => v > 0 ? { family: params.family, color: field.parentColors[v - 1] } : null);
@@ -330,7 +340,7 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
     progress.rounds++;
     if (path.best && path.best !== previous) {
       const improved = path.best.layout;
-      if (!stop()) refinePairs(params, improved, path.considerGrid(improved), stop);
+      if (!stop()) refinePairs(params, improved, considerGrid(improved), stop, pool.minTotal > 0);
       remember(starts, path.best.layout);
     }
     if (pool.best !== before) lastImprovement = progress.rounds;

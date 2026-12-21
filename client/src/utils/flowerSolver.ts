@@ -14,7 +14,7 @@ import {
   type SolveMultiRecipeResult as Layout,
 } from './flowerHybrid';
 import { exactFlowerCandidate } from './flowerExact';
-import { annealFlowerCandidate } from './flowerAnneal';
+import { annealFlowerCandidate, type ConsiderFlowerGrid } from './flowerAnneal';
 
 type Field = Pick<Layout, 'rows' | 'cols' | 'cells' | 'obstacles' | 'boundaryMode'>;
 
@@ -109,11 +109,13 @@ export function preservesLayout(next: ReturnType<typeof inspect>, prior: ReturnT
 // 同时调整两个相邻格，允许单独改一格不能提升的组合。按全盘评分开销分层取样。
 export function refinePairs(
   params: Params, field: Layout,
-  accept: (grid: Int8Array, score: CandidateScore) => boolean,
+  accept: ConsiderFlowerGrid,
   stop?: () => boolean,
+  trackChecks = false,
 ) {
   const { rows, cols, parentColors } = field;
   const { context, grid } = encode(params, field);
+  const checks: number[] | undefined = trackChecks && context.targetCount > 1 ? [] : undefined;
   const pairs: [number, number][] = [];
   for (let i = 0; i < grid.length; i++) {
     if (grid[i] < 0) continue;
@@ -143,7 +145,8 @@ export function refinePairs(
         if (remaining[b] <= Number(a === b) || Number(a > 0) + Number(b > 0) > spare) continue;
         grid[i] = a;
         grid[j] = b;
-        if (accept(grid, fastEvaluateMultiGrid(grid, context))) {
+        const score = fastEvaluateMultiGrid(grid, context, undefined, undefined, checks);
+        if (accept(grid, score, checks)) {
           bestA = a;
           bestB = b;
         }

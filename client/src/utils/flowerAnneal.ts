@@ -13,11 +13,17 @@ import { rearrangeFlowerNeighborhood } from './flowerNeighborhood';
 
 const INCREMENTAL_THRESHOLD = 260;
 
+/** 同步筛选、复核并复制入选的网格。网格和逐色缓冲在下一次试探时会被改写。 */
+export type ConsiderFlowerGrid = (
+  grid: Int8Array, score: CandidateScore, checks?: readonly number[], expected?: readonly number[],
+) => boolean;
+
 interface BatchOptions {
   round: number;
   stop: () => boolean;
-  /** 同步筛选、复核并复制入选的 grid。搜索链会继续修改同一个数组。 */
-  consider: (grid: Int8Array, score: CandidateScore) => boolean;
+  consider: ConsiderFlowerGrid;
+  /** 对照路径只为外部验收跟踪期望，不把这些下限计入缺口或温度。 */
+  observeFloors?: readonly number[];
   /** 逐色下限尚未满足的起点，只供后续搜索使用。每批最多返回一个。 */
   onNear?: (grid: Int8Array, missing: number, score: CandidateScore) => void;
   maxByproduct?: number;
@@ -162,7 +168,10 @@ function runAnneal(
   const trialChecks = !batch && context.rankCount > 1 ? new Array<number>(context.rankCount) : undefined;
   const minChecks = batch?.minChecks;
   const floors = targetColors.map(c => batch?.minimums?.[c] ?? 0);
-  const expected: number[] | undefined = floors.some(v => v > 0) ? [] : undefined;
+  // 大田若仅靠逐色判定上界已无法筛掉试探，沿用增量器维护各色期望，避免逐步全盘重算。
+  const observe = large && targetColors.length > 1 && batch?.observeFloors?.every((n, i) =>
+    n <= (minChecks?.[i] ?? 0) * context.slots.rate + 1e-8);
+  const expected: number[] | undefined = observe || floors.some(v => v > 0) ? [] : undefined;
   const checks: number[] | undefined = minChecks && targetColors.length > 1 && !useIncremental ? [] : undefined;
   const fullScore = () => fastEvaluateMultiGrid(grid, context, trialChecks, expected, checks);
   let bestScore = fullScore();
@@ -179,7 +188,7 @@ function runAnneal(
         missing += Math.max(0, minChecks[t] - (byTarget?.[t] ?? score.targetJudgments));
       }
     }
-    if (expected) {
+    if (expected && batch?.minimums) {
       for (let t = 0; t < floors.length; t++) {
         const deficit = floors[t] - expected[t];
         if (deficit > 1e-10) missing += deficit / Math.max(0.01, params.effectiveRate);
@@ -246,7 +255,7 @@ function runAnneal(
     // 仍保存符合约束的改进。临时的副产物减少也不改变下一步的保护门槛。
     let save = false;
     if (batch) {
-      save = !missing && onImprove(grid, nextScore);
+      save = !missing && onImprove(grid, nextScore, incremental?.checksByTarget ?? checks, expected);
     } else if (take && isBetterScore(nextScore, bestScore, params.strictNoByproduct, params.objective)) {
       if (trialChecks) nextScore.checksByRank = trialChecks.slice();
       if (!onImprove(grid, nextScore)) return false;
@@ -370,7 +379,9 @@ function runAnneal(
   const complete = rearrangeFlowerNeighborhood(params, field, grid, free, remaining, spare, critical, rand, batch.stop,
     changed => {
       const score = evaluate(changed);
-      if (score.byproductJudgments <= maxByproduct && !trackShortage(score)) onImprove(grid, score);
+      if (score.byproductJudgments <= maxByproduct && !trackShortage(score)) {
+        onImprove(grid, score, incremental?.checksByTarget ?? checks, expected);
+      }
     });
   return finish(complete);
 }

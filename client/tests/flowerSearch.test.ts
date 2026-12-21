@@ -151,6 +151,37 @@ describe('bounded flower search', () => {
     expect(inspectFlowerLayout(p, result.layout).expected[0]).toBeGreaterThanOrEqual(17.5);
   }, 10000);
 
+  it.each([
+    { stage: 'annealing', floors: [0, 0, 4.04, 0] },
+    { stage: 'pair refinement', floors: [0.95, 1.08, 3.56, 1.41] },
+  ])('keeps a qualifying mix below the alternate high score during $stage', ({ floors }) => {
+    const p: Params = {
+      ...pair, family: 'agapanthus', recipes: getFamilyRecipes('agapanthus'),
+      rows: 5, cols: 9, quantityMode: 'auto_split', colorCounts: {}, totalCount: 27,
+      strictNoByproduct: false, effectiveRate: 0.08 * 1.1,
+      targetRanks: { blue_and_white: 1, blush: 2, baby_blue: 3, black_velvet: 4 },
+    };
+    const quick = solveFlowerPlan(p, 'quick');
+    const minimums = Object.fromEntries(p.recipes.map((r, i) => [r.result, floors[i]]));
+    const meets = (expected: number[]) => floors.every((floor, i) => expected[i] >= floor);
+    const original = inspectFlowerLayout(p, quick);
+    expect(meets(original.expected)).toBe(false);
+    // 各跑一批正式与对照搜索，包含双格精修。总期望 7.1487 的对照阵未达标，
+    // 两种下限分别在退火、精修时出现总期望 7.0355 的合格试探。
+    const batch = vi.spyOn(anneal, 'exploreFlowerBatch');
+    vi.spyOn(Date, 'now').mockImplementation(() => batch.mock.calls.length >= 3 ? 5000 : 0);
+    const result = searchFlowerPlan(p, quick, {
+      deadline: 5000, minimums,
+      onCandidate: c => expect(meets(c.expected)).toBe(true),
+    });
+    expect(result.progress).toMatchObject({ feasible: true, proof: null, timedOut: true });
+    expect(result.resume?.alternate).toBeUndefined();
+    const checked = inspectFlowerLayout(p, result.layout);
+    expect(meets(checked.expected)).toBe(true);
+    expect(checked.score.expectedYield).toBeGreaterThan(original.score.expectedYield);
+    expect(checked.checks.every((n, i) => n >= result.progress.protection!.checks[i])).toBe(true);
+  });
+
   it('retains an unrounded floor even when checks are unchanged, and reports only verified layouts', () => {
     vi.spyOn(Date, 'now').mockReturnValue(0);
     const quick = solveFlowerPlan(mixed, 'quick');
