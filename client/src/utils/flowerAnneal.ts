@@ -4,11 +4,24 @@ import {
   getMultiRecipeTopology,
   isBetterScore,
   type CandidateScore,
+  type FlowerColorId,
   type SolveMultiRecipeParams,
   type SolveMultiRecipeResult,
 } from './flowerHybrid';
+import { createIncrementalScorer } from './flowerIncremental';
+import { rearrangeFlowerNeighborhood } from './flowerNeighborhood';
 
-const MAX_ANNEAL_CELLS = 260;
+const INCREMENTAL_THRESHOLD = 260;
+
+interface BatchOptions {
+  round: number;
+  stop: () => boolean;
+  /** 同步筛选、复核并复制入选的 grid。搜索链会继续修改同一个数组。 */
+  consider: (grid: Int8Array, score: CandidateScore) => boolean;
+  maxByproduct?: number;
+  minChecks?: readonly number[];
+  minimums?: Partial<Record<FlowerColorId, number>>;
+}
 
 /** 确定性 xorshift32 伪随机数生成器，保证同一输入始终产生完全一致的布局。 */
 function createRng(seed: number): () => number {
@@ -76,12 +89,38 @@ export function annealFlowerCandidate(
   params: SolveMultiRecipeParams,
   field: SolveMultiRecipeResult,
   onImprove: (grid: Int8Array, score: CandidateScore) => boolean,
-): void {
+  stop?: () => boolean,
+): boolean {
+  // 主线保底保留原来的规模限制、随机序列、温度和接受条件。
+  return runAnneal(params, field, onImprove, stop);
+}
+
+/** 每批由调用者指定起点和全局轮次。返回 false 表示预算耗尽，已复核的结果仍可用。 */
+export function exploreFlowerBatch(
+  params: SolveMultiRecipeParams,
+  start: SolveMultiRecipeResult,
+  options: BatchOptions,
+): boolean {
+  return runAnneal(params, start, options.consider, options.stop, options);
+}
+
+function runAnneal(
+  params: SolveMultiRecipeParams,
+  field: SolveMultiRecipeResult,
+  onImprove: BatchOptions['consider'],
+  stop?: () => boolean,
+  batch?: BatchOptions,
+): boolean {
   const { rows, cols, parentColors } = field;
   const cellCount = rows * cols;
-  if (cellCount > MAX_ANNEAL_CELLS || parentColors.length === 0) return;
+  const large = cellCount > INCREMENTAL_THRESHOLD;
+  if (stop?.()) return false;
+  if ((!batch && large) || !parentColors.length) return true;
 
   const { targetColors } = getMultiRecipeTopology(params.recipes);
+  // 混种逐色计数的全盘成本较高，实测中等密度的 8×8 田已适合增量评估。
+  // 仍按原画布规模调度重排频率，仅在扩展搜索中提前切换评分方式。
+  const useIncremental = large || (!!batch && targetColors.length > 1 && cellCount >= 64 && field.totalUsed >= 36);
   const context = createFastMultiEvalContext(
     rows,
     cols,
@@ -101,7 +140,7 @@ export function annealFlowerCandidate(
   for (let i = 0; i < cellCount; i++) {
     if (grid[i] >= 0) free.push(i);
   }
-  if (free.length < 4) return;
+  if (free.length < 4) return true;
 
   const choices = parentColors.length + 1;
   const remaining = [
@@ -112,79 +151,115 @@ export function annealFlowerCandidate(
   ];
   let spare = params.quantityMode === 'auto_split' ? field.totalUnused : Infinity;
 
-  const trialChecks = context.rankCount > 1 ? new Array<number>(context.rankCount) : undefined;
-  let bestScore = fastEvaluateMultiGrid(grid, context, trialChecks);
+  const trialChecks = !batch && context.rankCount > 1 ? new Array<number>(context.rankCount) : undefined;
+  const minChecks = batch?.minChecks;
+  const floors = targetColors.map(c => batch?.minimums?.[c] ?? 0);
+  const expected: number[] | undefined = floors.some(v => v > 0) ? [] : undefined;
+  const checks: number[] | undefined = minChecks && targetColors.length > 1 && !useIncremental ? [] : undefined;
+  const fullScore = () => fastEvaluateMultiGrid(grid, context, trialChecks, expected, checks);
+  let bestScore = fullScore();
   if (trialChecks) bestScore.checksByRank = trialChecks.slice();
-  let maxByproduct = bestScore.byproductJudgments;
-  let curEnergy = scalarEnergy(bestScore, params.strictNoByproduct, params.objective, maxByproduct);
+  let maxByproduct = batch && params.strictNoByproduct ? 0 : batch?.maxByproduct ?? bestScore.byproductJudgments;
+  let incremental = useIncremental ? createIncrementalScorer(grid, context, expected) : undefined;
+  const evaluate = (changed: number[]) => incremental ? incremental.evaluate(changed) : fullScore();
+
+  // 允许搜索链暂时损失某一色，用短缺调整转移概率。正式接纳由调用者按固定基线复核。
+  const shortage = (score: CandidateScore) => {
+    let missing = 0;
+    const byTarget = incremental?.checksByTarget ?? checks;
+    if (minChecks) {
+      for (let t = 0; t < minChecks.length; t++) {
+        missing += Math.max(0, minChecks[t] - (byTarget?.[t] ?? score.targetJudgments));
+      }
+    }
+    if (expected) {
+      for (let t = 0; t < floors.length; t++) {
+        const deficit = floors[t] - expected[t];
+        if (deficit > 1e-10) missing += deficit / Math.max(0.01, params.effectiveRate);
+      }
+    }
+    return missing;
+  };
+  const energy = (score: CandidateScore, missing: number) =>
+    scalarEnergy(score, params.strictNoByproduct, params.objective, maxByproduct) - 1.5 * missing;
+  let bestEnergy = energy(bestScore, shortage(bestScore));
+  let curEnergy = bestEnergy;
 
   const bestGrid = grid.slice();
   const bestRemaining = remaining.slice();
   let bestSpare = spare;
 
-  const rand = createRng(
-    hashGrid(grid, rows, cols, choices, params.objective, params.strictNoByproduct),
-  );
+  const salt = batch ? Math.imul(batch.round + 1, 0x9e3779b9) : 0;
+  const rand = createRng(hashGrid(grid, rows, cols, choices, params.objective, params.strictNoByproduct) ^ salt);
 
-  // 按网格规模自适应分配退火步数，保证 Web Worker 内在数十至百余毫秒内完成
+  // 小田单步成本随画布增长，大田用增量评分，均按固定步数分批检查截止时间。
   const totalSteps = Math.min(18_000, Math.max(3_000, Math.floor(720_000 / cellCount)));
   const cycles = 2;
   const stepsPerCycle = Math.floor(totalSteps / cycles);
-  const baseTemp = params.objective === 'max_expected' ? 1.8 : 2.2;
+  const heat = batch ? [1, 0.45, 0.8, 0.25][batch.round % 4] : 1;
+  const baseTemp = (params.objective === 'max_expected' ? 1.8 : 2.2) * heat;
   const endTemp = 0.02;
 
   let temp = baseTemp;
+  let deltaSum = 0;
+  let deltaCount = 0;
 
-  // 统一评估候选转移：若突破当前最优但被 onImprove 拒绝（如引入受阻/破坏多目标下限），
-  // 则立即回滚转移，防止搜索链陷入不可行势阱反复触发全量 evaluateGarden。
-  const tryAccept = (revert: () => void): void => {
-    const nextScore = fastEvaluateMultiGrid(grid, context, trialChecks);
-    if (nextScore.byproductJudgments > maxByproduct) {
-      revert();
-      return;
-    }
-
-    const nextEnergy = scalarEnergy(nextScore, params.strictNoByproduct, params.objective, maxByproduct);
+  const transition = (nextScore: CandidateScore): boolean => {
+    if (nextScore.byproductJudgments > maxByproduct) return false;
+    const missing = shortage(nextScore);
+    const nextEnergy = energy(nextScore, missing);
     const delta = nextEnergy - curEnergy;
-    if (delta < 0 && rand() >= Math.exp(delta / temp)) {
-      revert();
-      return;
+    const take = delta >= 0 || rand() < Math.exp(delta / temp);
+    if (batch && Math.abs(delta) > 1e-6) {
+      deltaSum += Math.min(8, Math.abs(delta));
+      deltaCount++;
     }
 
-    if (isBetterScore(nextScore, bestScore, params.strictNoByproduct, params.objective)) {
-      const candidateScore: CandidateScore = trialChecks
-        ? { ...nextScore, checksByRank: trialChecks.slice() }
-        : nextScore;
-      if (!onImprove(grid, candidateScore)) {
-        revert();
-        return;
-      }
-      bestScore = candidateScore;
-      maxByproduct = candidateScore.byproductJudgments;
+    // 扩展搜索中独立判断「是否入选」和「是否向此处移动」。即使退火决定回滚，
+    // 仍保存符合约束的改进。临时的副产物减少也不改变下一步的保护门槛。
+    let save = false;
+    if (batch) {
+      save = !missing && onImprove(grid, nextScore);
+    } else if (take && isBetterScore(nextScore, bestScore, params.strictNoByproduct, params.objective)) {
+      if (trialChecks) nextScore.checksByRank = trialChecks.slice();
+      if (!onImprove(grid, nextScore)) return false;
+      maxByproduct = nextScore.byproductJudgments;
+      save = true;
+    }
+    if (save) {
+      bestScore = nextScore;
+      bestEnergy = nextEnergy;
       bestGrid.set(grid);
       for (let c = 0; c < choices; c++) bestRemaining[c] = remaining[c];
       bestSpare = spare;
-      curEnergy = scalarEnergy(candidateScore, params.strictNoByproduct, params.objective, maxByproduct);
-      return;
     }
+    if (take) curEnergy = nextEnergy;
+    return take;
+  };
 
-    curEnergy = nextEnergy;
+  const tryAccept = (changed: number[], revert: () => void): void => {
+    if (transition(evaluate(changed))) return;
+    revert();
+    incremental?.rollback();
+  };
+  const restoreBest = () => {
+    grid.set(bestGrid);
+    for (let c = 0; c < choices; c++) remaining[c] = bestRemaining[c];
+    spare = bestSpare;
+    curEnergy = bestEnergy;
+    if (useIncremental) incremental = createIncrementalScorer(grid, context, expected);
   };
 
   for (let cycle = 0; cycle < cycles; cycle++) {
-    if (cycle > 0) {
-      // 第二轮从迄今最优解温和回火，进一步精修
-      grid.set(bestGrid);
-      for (let c = 0; c < choices; c++) remaining[c] = bestRemaining[c];
-      spare = bestSpare;
-      curEnergy = scalarEnergy(bestScore, params.strictNoByproduct, params.objective, maxByproduct);
-    }
-
-    const startTemp = cycle === 0 ? baseTemp : baseTemp * 0.45;
+    // 第二段从已保存的候选回火。按第一段的典型分差调整，限制极端跳变的影响。
+    if (cycle > 0) restoreBest();
+    const scale = deltaCount ? Math.min(1.6, Math.max(0.4, deltaSum / deltaCount / 3)) : 1;
+    const startTemp = cycle === 0 ? baseTemp : baseTemp * 0.45 * scale;
     const cooling = Math.pow(endTemp / startTemp, 1 / stepsPerCycle);
     temp = startTemp;
 
     for (let step = 0; step < stepsPerCycle; step++) {
+      if ((step & 63) === 0 && stop?.()) return false;
       temp *= cooling;
       const moveType = rand();
 
@@ -198,7 +273,7 @@ export function annealFlowerCandidate(
         const b = grid[j];
         grid[i] = b;
         grid[j] = a;
-        tryAccept(() => {
+        tryAccept([i, j], () => {
           grid[i] = a;
           grid[j] = b;
         });
@@ -216,7 +291,7 @@ export function annealFlowerCandidate(
         remaining[oldV]++;
         remaining[newV]--;
         spare += spareDelta;
-        tryAccept(() => {
+        tryAccept([i], () => {
           grid[i] = oldV;
           remaining[newV]++;
           remaining[oldV]--;
@@ -236,7 +311,7 @@ export function annealFlowerCandidate(
         grid[i] = c;
         grid[j] = a;
         grid[k] = b;
-        tryAccept(() => {
+        tryAccept([i, j, k], () => {
           grid[i] = a;
           grid[j] = b;
           grid[k] = c;
@@ -244,4 +319,16 @@ export function annealFlowerCandidate(
       }
     }
   }
+
+  // 分支多时降低重排频率；大田的全局试探较少，每轮都做一次局部重排。
+  if (!batch || (!large && batch.round % (choices > 5 ? 4 : 2))) return true;
+  if (batch.stop()) return false;
+  restoreBest();
+  const critical = [false, ...parentColors.map(c => params.recipes.some(r =>
+    (batch.minimums?.[r.result] ?? 0) > 0 && (r.parentA === c || r.parentB === c)))];
+  return rearrangeFlowerNeighborhood(params, field, grid, free, remaining, spare, critical, rand, batch.stop,
+    changed => {
+      const score = evaluate(changed);
+      if (score.byproductJudgments <= maxByproduct && !shortage(score)) onImprove(grid, score);
+    });
 }
