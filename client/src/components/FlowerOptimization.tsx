@@ -78,7 +78,16 @@ export function FlowerOptimizationSettings({ solver }: { solver: Optimization })
               const next = Number(e.target.value);
               if (next === flowerSeconds(next)) setSeconds(next);
             }}
-            onBlur={e => { setSeconds(flowerSeconds(Number(e.target.value))); setDraft(null); }}
+            onBlur={e => {
+              const raw = e.target.value.trim();
+              if (raw !== '') {
+                const parsed = Number(raw);
+                if (Number.isFinite(parsed)) {
+                  setSeconds(Math.min(MAX_FLOWER_SECONDS, Math.max(MIN_FLOWER_SECONDS, Math.round(parsed))));
+                }
+              }
+              setDraft(null);
+            }}
             onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
         </label>
         <p className="text-caption text-text-secondary">

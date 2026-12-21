@@ -78,7 +78,10 @@ export function flowerCandidates(
   const { parentColors, targetColors } = getMultiRecipeTopology(params.recipes);
   const reference = inspectFlowerLayout(params, baseline);
   const maxByproduct = params.strictNoByproduct ? 0 : reference.score.byproductJudgments;
-  const minChecks = reference.checks.map(n => reference.checks.length === 1 ? Math.min(1, n) : n);
+  const baselineLegal = reference.score.byproductJudgments <= maxByproduct;
+  const minChecks = baselineLegal
+    ? reference.checks.map(n => reference.checks.length === 1 ? Math.min(1, n) : n)
+    : reference.checks.map(() => 0);
   const floors = targetColors.map(c => minimums[c] ?? 0);
   const minTotal = floors.reduce((a, b) => a + b, 0);
   const byYield = params.objective === 'max_expected';
@@ -89,8 +92,8 @@ export function flowerCandidates(
   // DEEP 可能提高了某色的最低判定，却没有达到用户指定的期望。这时原阵即使
   // 不能入池，也仍是自动采用时的主目标下界。只有原阵本身未达标才允许降分换达标。
   const keepOriginal = minTotal > 0 && yieldsEnough(original.expected) &&
-    (!preservesLayout(original, reference) || original.score.byproductJudgments > maxByproduct);
-  const protection = minTotal > 0 ? {
+    ((baselineLegal && !preservesLayout(original, reference)) || original.score.byproductJudgments > maxByproduct);
+  const protection = minTotal > 0 && baselineLegal ? {
     checks: minChecks, blocked: reference.blocked, isolated: reference.isolated.length,
     byproducts: maxByproduct, keepOriginal,
   } : undefined;
@@ -114,7 +117,7 @@ export function flowerCandidates(
     const summary = summarizeFlowerLayout(params, cells);
     if (summary.totalUnused < 0 || parentColors.some(c => summary.unusedByColor[c]! < 0)) return;
     const checked = field === baseline ? reference : field === initial ? original : inspectFlowerLayout(params, field);
-    if (!legalScore(checked.score) || !preservesLayout(checked, reference) || !yieldsEnough(checked.expected)) return;
+    if (!legalScore(checked.score) || (baselineLegal && !preservesLayout(checked, reference)) || !yieldsEnough(checked.expected)) return;
     return { layout: { ...field, ...summary }, ...checked };
   }
 
