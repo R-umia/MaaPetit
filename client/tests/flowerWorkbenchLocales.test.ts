@@ -2,12 +2,25 @@ import { describe, expect, it } from 'vitest';
 import enUS from '../src/i18n/locales/en-US';
 import jaJP from '../src/i18n/locales/ja-JP';
 import koKR from '../src/i18n/locales/ko-KR';
+import viVN from '../src/i18n/locales/vi-VN';
 import zhCN from '../src/i18n/locales/zh-CN';
 import zhTW from '../src/i18n/locales/zh-TW';
 
 const locales = [zhCN, enUS, zhTW, jaJP, koKR];
 
 describe('flower workbench locale coverage', () => {
+  it('translates deep optimization controls, limits and proof status in all six languages', () => {
+    const keys = Object.keys(zhCN.flowerWorkbench.deep) as Array<keyof typeof zhCN.flowerWorkbench.deep>;
+    for (const locale of [...locales, viVN]) {
+      const messages = locale.flowerWorkbench.deep;
+      expect(Object.keys(messages).sort()).toEqual([...keys].sort());
+      for (const key of keys) {
+        expect(messages[key].trim()).not.toBe('');
+        if (locale !== enUS) expect(messages[key]).not.toBe(enUS.flowerWorkbench.deep[key]);
+      }
+    }
+  });
+
   it('translates observation history, planning and sharing without English fallback', () => {
     const keys = [
       'interference', 'dry', 'forecast', 'delete_observation', 'delete', 'goal', 'days', 'area',
