@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as anneal from '@/utils/flowerAnneal';
-import { flowerCandidates } from '@/utils/flowerCandidates';
+import { exceedsStockYield, flowerCandidates } from '@/utils/flowerCandidates';
 import {
   getFamilyRecipes, summarizeFlowerLayout,
   type SolveMultiRecipeParams as Params, type SolveMultiRecipeResult as Layout,
@@ -64,6 +64,47 @@ describe('bounded flower search', () => {
     expect(checked.score.expectedYield).toBeCloseTo(2.280372, 6);
   }, 10000);
 
+  it('restarts instead of proving infeasibility with a cursor that lost its qualifying layout', () => {
+    const p: Params = {
+      ...mixed, cols: 4, obstacles: [], objective: 'max_expected', quantityMode: 'unlimited',
+      targetRanks: { cream: 1, blush: 1 },
+    };
+    const quick = solveFlowerPlan(p, 'quick');
+    let tick = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => tick += 100);
+    const options = { quick, minimums: { blush: 1 }, deadline: 1e10 };
+    let last: FlowerCheckpoint | undefined;
+    const full = searchFlowerPlan(p, quick, {
+      ...options, onCheckpoint: c => { if (c.progress.feasible && c.resume?.cursor?.depth) last = c; },
+    });
+    expect(last?.layout.cells).not.toEqual(quick.cells);
+    expect(last?.resume?.cursor).toBeDefined();
+    const resume = structuredClone(last!.resume);
+    for (const initial of [structuredClone(last!.layout), quick]) {
+      const result = searchFlowerPlan(p, initial, { ...options, resume });
+      expect(result.progress).toMatchObject({ proof: 'optimal', feasible: true });
+      expect(result.layout).toEqual(full.layout);
+    }
+  }, 10000);
+
+  it('distinguishes invalid floors from selected targets removed by a stock shortage', () => {
+    const p = { ...mixed, colorCounts: { white: 4, orange: 3, red: 0 } };
+    const quick = solveFlowerPlan(p, 'quick');
+    const deadline = Date.now() + 5000;
+    const result = searchFlowerPlan(p, quick, {
+      deadline, minimums: { blush: 0.01 }, onCandidate: () => { throw Error('unavailable parent'); },
+    });
+    expect(result.layout).toBe(quick);
+    expect(result.progress).toMatchObject({ feasible: false, proof: 'infeasible', baselineReady: false });
+    expect(searchFlowerPlan(p, quick, { deadline, minimums: { blush: 0 } }).progress.feasible).toBe(true);
+    for (const minimums of [
+      { frostwhite: 1 }, { cream: NaN }, { cream: Infinity }, { cream: -1 },
+      { blush: 0.01, cream: -1 }, { cream: -1, blush: 0.01 }, { blush: 0.01, frostwhite: 1 },
+    ]) {
+      expect(() => searchFlowerPlan(p, quick, { deadline, minimums })).toThrow(RangeError);
+    }
+  });
+
   it('keeps a qualifying preview when the DEEP check floors rule out all non-regressing layouts', () => {
     const p: Params = {
       ...mixed, cols: 4, objective: 'max_expected', boundaryMode: 'walled', effectiveRate: 0.35,
@@ -72,6 +113,7 @@ describe('bounded flower search', () => {
     };
     const quick = solveFlowerPlan(p, 'quick');
     const original = inspectFlowerLayout(p, quick);
+    vi.spyOn(Date, 'now').mockReturnValue(0);
     expect(original.checks).toEqual([8, 4]);
     expect(original.score.expectedYield).toBeCloseTo(2.804278, 6);
     const result = searchFlowerPlan(p, quick, {
@@ -110,6 +152,7 @@ describe('bounded flower search', () => {
   }, 10000);
 
   it('retains an unrounded floor even when checks are unchanged, and reports only verified layouts', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(0);
     const quick = solveFlowerPlan(mixed, 'quick');
     const base = inspectFlowerLayout(mixed, solveFlowerPlan(mixed, 'deep', quick));
     const minimums = { blush: base.expected[1] + 0.0001 };
@@ -132,6 +175,7 @@ describe('bounded flower search', () => {
   });
 
   it('distinguishes a failed attempt from proven infeasibility and never applies an unverified layout', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(0);
     const quick = solveFlowerPlan(mixed, 'quick');
     const minimums = { cream: 3 };
     const deadline = Date.now();
@@ -219,6 +263,19 @@ describe('bounded flower search', () => {
     tied.save(tied.verify(highest)!);
     expect(tied.best?.layout).toEqual(original);
     expect(tied.peak).toEqual(inspectFlowerLayout(p, highest).score.expectedYield);
+
+    // 18 株的候选既不是原阵也不是 DEEP。17 株阵掉出容差后，续算仍应能找回它。
+    const low = make('1210012100121000000010000');
+    const history = flowerCandidates(p, low, low, {});
+    history.save(history.verify(original)!);
+    history.save(history.verify(smaller)!);
+    expect(history.best?.layout).toEqual(smaller);
+    const continued = flowerCandidates(p, low, smaller, {}, undefined, history.peak, structuredClone(history.ties));
+    for (const candidates of [history, continued]) {
+      candidates.save(candidates.verify(highest)!);
+      expect(candidates.best?.layout).toEqual(original);
+      expect(candidates.peak).toEqual(tied.peak);
+    }
   });
 
   it('rules out impossible floors using stock even without a fixed terrain', () => {
@@ -231,6 +288,21 @@ describe('bounded flower search', () => {
     expect(impossible.resume).toBeUndefined();
     const reachable = searchFlowerPlan(p, quick, { deadline: 5000, minimums: { cream: 0.16 } });
     expect(reachable.progress).toMatchObject({ proof: null, feasible: true });
+  });
+
+  it('bounds an asymmetric cross by the rarer parent without rejecting other modes', () => {
+    for (const [a, b] of [[1, 99], [99, 1], [2, 3], [14, 99]]) {
+      const p: Params = { ...pair, spaceMode: 'unbounded', colorCounts: { orange: a, white: b } };
+      const cap = Math.min(14 * a, 14 * b, 2 * a * b) * p.effectiveRate;
+      expect(exceedsStockYield(p, cap)).toBe(false);
+      expect(exceedsStockYield(p, cap + 0.001)).toBe(true);
+      const quick = solveFlowerPlan(p, 'quick');
+      const result = searchFlowerPlan(p, quick, { deadline: Date.now() + 5000, minimums: { cream: cap + 0.001 } });
+      expect(result.progress).toMatchObject({ feasible: false, rounds: 0, proof: 'infeasible' });
+    }
+    expect(exceedsStockYield({ ...pair, quantityMode: 'auto_split', totalCount: 99 }, 10)).toBe(false);
+    expect(exceedsStockYield({ ...pair, quantityMode: 'unlimited' }, 10)).toBe(false);
+    expect(exceedsStockYield({ ...mixed, colorCounts: { orange: 1, white: 40, red: 40 } }, 10)).toBe(false);
   });
 
   it('stops an expensive baseline without publishing a partial result', () => {

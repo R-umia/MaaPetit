@@ -19,7 +19,9 @@ const changed = { ...layout, cells: [...layout.cells.slice(1), layout.cells[0]] 
 const progress: FlowerProgress = {
   phase: 'search', rounds: 12, baselineReady: true, feasible: true, proof: null, timedOut: false,
 };
-const resume: FlowerResume = { key: flowerInputKey(params), baseline: layout, rounds: 12, nextSeed: 12, peak: 0, seeds: [] };
+const resume: FlowerResume = {
+  key: flowerInputKey(params), baseline: layout, layoutKey: 'mock', rounds: 12, nextSeed: 12, peak: 0, seeds: [],
+};
 const checkpoint: FlowerCheckpoint = { progress, resume, layout: changed };
 const fallback = vi.fn(() => layout);
 const workers: TestWorker[] = [];

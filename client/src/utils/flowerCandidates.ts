@@ -47,9 +47,20 @@ export function matchesFlowerInput(params: Params, field: Layout) {
 // 也不能超过其他亲本总数。即使所有落点互不竞争，目标期望也至多为判定数乘成功率。
 export function exceedsStockYield(params: Params, minimum: number) {
   if (!minimum || params.quantityMode === 'unlimited') return false;
-  const n = summarizeFlowerLayout(params, []).totalUnused;
+  const { totalUnused: n, unusedByColor } = summarizeFlowerLayout(params, []);
   const rate = Math.max(0.005, Math.min(0.95, params.effectiveRate));
-  return minimum > n * Math.min(7, Math.max(0, n - 1)) * rate + 1e-8;
+  let checks = n * Math.min(7, Math.max(0, n - 1));
+  if (params.quantityMode === 'fixed_pair' && params.recipes.length === 1) {
+    const { parentA, parentB } = params.recipes[0];
+    if (parentA !== parentB) {
+      // 异色单配方每对至多双向判定。按任一色计，能出苗的一株至多涉及
+      // 7 对双向判定，完全受阻时只会被至多 8 株反向配对。
+      const a = unusedByColor[parentA]!;
+      const b = unusedByColor[parentB]!;
+      checks = Math.min(checks, 14 * Math.min(a, b), 2 * a * b);
+    }
+  }
+  return minimum > checks * rate + 1e-8;
 }
 
 // 最高判定模式只有在总判定、副产物和优先级各档全部相同时才比较期望。
@@ -61,7 +72,7 @@ function sameTier(a: CandidateScore, b: CandidateScore) {
 /** 只信任整阵复核。移动评分可以来自增量器，不能作为库存、受阻或逐色下限的证明。 */
 export function flowerCandidates(
   params: Params, baseline: Layout, initial: Layout, minimums: FlowerMinimums,
-  onCandidate?: (candidate: FlowerCandidate) => void, previousPeak?: number,
+  onCandidate?: (candidate: FlowerCandidate) => void, previousPeak?: number, previousTies?: Layout[],
 ) {
   const { parentColors, targetColors } = getMultiRecipeTopology(params.recipes);
   const reference = inspectFlowerLayout(params, baseline);
@@ -87,12 +98,12 @@ export function flowerCandidates(
       : score.targetJudgments >= original.score.targetJudgments)) &&
     score.expectedYield + ROUNDING * floors.length >= minTotal;
   let best: FlowerCandidate | undefined;
-  const anchors: FlowerCandidate[] = [];
+  let ties: FlowerCandidate[] = [];
   // 容差始终相对同档实际峰值。即使次级排序保留另一阵，也不能丢失该值。
   let peak = -Infinity;
   const competitive = (score: CandidateScore) => !best ||
     isBetterScore(score, best.score, params.strictNoByproduct, params.objective) ||
-    ((byYield || sameTier(score, best.score)) && score.expectedYield > peak);
+    ((byYield || sameTier(score, best.score)) && score.expectedYield > best.score.expectedYield);
 
   function verify(field: Layout): FlowerCandidate | undefined {
     const { rows, cols, cells, obstacles } = field;
@@ -109,22 +120,35 @@ export function flowerCandidates(
   function save(candidate: FlowerCandidate) {
     const { score } = candidate;
     onCandidate?.(candidate);
-    if (best && (byYield || sameTier(score, best.score))) {
-      if (score.expectedYield < peak - TIE) return false;
-      peak = Math.max(peak, score.expectedYield);
-      if (best.score.expectedYield >= peak - TIE &&
-          !isBetterScore(score, best.score, params.strictNoByproduct, params.objective)) return false;
-    } else {
-      if (!competitive(score)) return false;
+    if (!competitive(score)) return false;
+    if (!best || (!byYield && !sameTier(score, best.score))) {
       peak = score.expectedYield;
+      best = candidate;
+      ties = [];
+      return true;
     }
-    best = candidate;
-    // 原先入选的同档解可能被新峰值挤出容差。独立复比原阵和 DEEP，
-    // 以免漏掉仍在新容差内、但次级排序更好的保护方案。
-    for (const anchor of anchors) {
-      if ((byYield || sameTier(anchor.score, score)) && anchor.score.expectedYield >= peak - TIE &&
-          isBetterScore(anchor.score, best.score, params.strictNoByproduct, params.objective)) best = anchor;
+    if (score.expectedYield < peak - TIE) return false;
+    peak = Math.max(peak, score.expectedYield);
+    if (best.score.expectedYield < peak - TIE && !ties.length) {
+      best = candidate;
+      return true;
     }
+    // 峰值上升时，次级排序第一的布局可能先掉出容差。保留能在此后接替它的
+    // 同档解，按期望从高到低扫描，删除期望和次级排序都不占优的候选。
+    const eligible = [best, ...ties, candidate].filter(c => c.score.expectedYield >= peak - TIE);
+    const better = (a: FlowerCandidate, b: FlowerCandidate) =>
+      isBetterScore(a.score, b.score, params.strictNoByproduct, params.objective);
+    const winner = eligible.reduce((a, b) => better(b, a) ? b : a);
+    ties = [];
+    for (const c of eligible.sort((a, b) => b.score.expectedYield - a.score.expectedYield)) {
+      if (c.score.expectedYield <= winner.score.expectedYield) break;
+      const last = ties[ties.length - 1];
+      if (!last || better(c, last)) {
+        if (last && last.score.expectedYield === c.score.expectedYield) ties.pop();
+        ties.push(c);
+      }
+    }
+    best = winner;
     return best === candidate;
   }
 
@@ -136,8 +160,10 @@ export function flowerCandidates(
   }
   const base = initial === baseline ? prior : verify(baseline);
   if (base && base !== prior) save(base);
-  if (prior) anchors.push(prior);
-  if (base && base !== prior) anchors.push(base);
+  for (const layout of previousTies ?? []) {
+    const checked = verify(layout);
+    if (checked) save(checked);
+  }
 
   // 复用一份逐色缓冲，在指定下限但尚无可行解时，避免为所有落选试探构造对象和 perCell。
   function considerGrid(field: Layout) {
@@ -162,6 +188,7 @@ export function flowerCandidates(
   return {
     maxSide, minChecks, floors, minTotal, maxByproduct, protection, considerGrid, verify, save,
     get best() { return best; },
+    get ties() { return ties.length ? ties.map(c => c.layout) : undefined; },
     get peak() { return peak; },
     lowerBound: () => !best ? -Infinity : byYield ? peak : best.score.targetJudgments,
   };

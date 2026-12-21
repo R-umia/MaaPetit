@@ -8,6 +8,8 @@ import {
   type SolveMultiRecipeParams as Params, type SolveMultiRecipeResult as Layout,
 } from './flowerHybrid';
 import { flowerPatterns } from './flowerPatterns';
+import { repairFlowerBatch } from './flowerRepair';
+import { flowerRowInfeasible } from './flowerRowBound';
 import { polishFlowerLayout, refinePairs, solveFlowerPlan } from './flowerSolver';
 import { DEFAULT_FLOWER_SECONDS, flowerInputKey } from './flowerTimeBudget';
 
@@ -27,17 +29,27 @@ export interface FlowerProgress {
 /** 只保留一次同输入的断点。不保存可变网格、回调或时钟。 */
 export interface FlowerResume {
   key: string;
+  layoutKey: string;
   baseline: Layout;
   fork?: Layout;
   cursor?: FlowerExactCursor;
+  rowBoundDone?: boolean;
   rounds: number;
   nextSeed: number;
+  repairRound?: number;
   patternIndex?: number;
   peak: number;
+  ties?: Layout[];
   seeds: Layout[];
   // 只有尚未找到达标阵型时才保留独立对照路径与修复起点。
-  alternate?: { best: Layout; peak: number; nextSeed: number; seeds: Layout[] };
+  alternate?: { best: Layout; peak: number; ties?: Layout[]; nextSeed: number; seeds: Layout[] };
   near?: { layout: Layout; missing: number }[];
+}
+
+// 精确搜索曾用当时的可行解剪枝。只有配套布局才能接续该栈。地形、亲本、
+// 库存由 matchesFlowerInput 另行校验，此处用不可变的逐格编码，避免对象被原地改写。
+function layoutKey(field: Layout) {
+  return JSON.stringify([field.rows, field.cols, field.cells.map(cell => cell?.color)]);
 }
 
 export interface FlowerCheckpoint {
@@ -83,7 +95,8 @@ function stagnantRounds(area: number, unbounded: boolean, budgetMs: number) {
 export function searchFlowerPlan(input: Params, initial: Layout, options: SearchOptions): FlowerCheckpoint {
   const params = flowerBudget(input);
   const key = flowerInputKey(input, options.minimums);
-  const saved = options.resume?.key === key ? options.resume : undefined;
+  const saved = options.resume?.key === key && options.resume.layoutKey === layoutKey(initial)
+    ? options.resume : undefined;
   const start = Date.now();
   const reserve = Math.min(50, Math.max(1, (options.deadline - start) * 0.04));
   const end = options.deadline - reserve;
@@ -104,6 +117,16 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
   };
   report();
   const timeout = () => ({ layout: initial, progress: { ...progress, timedOut: true }, resume: saved });
+  // 接口调用者可能同时提交缺亲本配方和对应下限。过滤配方不能静默放宽请求。
+  let missingParent = false;
+  for (const [color, floor] of Object.entries(options.minimums ?? {})) {
+    if (floor === undefined || floor === 0) continue;
+    if (!Number.isFinite(floor) || floor < 0 || !input.recipes.some(r => r.result === color)) {
+      throw new RangeError('Invalid flower yield minimum or target');
+    }
+    if (!params.recipes.some(r => r.result === color)) missingParent = true;
+  }
+  if (missingParent) return { layout: initial, progress: { ...progress, proof: 'infeasible' } };
   if (params.insufficient || !params.recipes.length) return { layout: initial, progress };
   if (stop()) return timeout();
   // 复用接口也必须绑定原始地形和库存，不能在旧画布上给新问题出具证明。
@@ -126,14 +149,18 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
   }
   if (stop()) return timeout();
 
-  const pool = flowerCandidates(params, baseline, initial, options.minimums ?? {}, options.onCandidate, saved?.peak);
+  const pool = flowerCandidates(
+    params, baseline, initial, options.minimums ?? {}, options.onCandidate, saved?.peak, saved?.ties,
+  );
   const seeds = saved?.seeds.slice() ?? [];
   const remember = (seeds: Layout[], layout: Layout) => {
     seeds.push(layout);
     if (seeds.length > 5) seeds.shift();
   };
   let cursor = saved?.cursor;
+  let rowBoundDone = saved?.rowBoundDone ?? false;
   let nextSeed = saved?.nextSeed ?? 0;
+  let repairRound = saved?.repairRound ?? 0;
   let patternIndex = saved?.patternIndex ?? 0;
   const near = saved?.near?.slice() ?? [];
   const otherSeeds = saved?.alternate?.seeds.slice() ?? [];
@@ -144,7 +171,7 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
     params, baseline, saved?.alternate?.best ?? initial, {}, candidate => {
       const checked = pool.verify(candidate.layout);
       if (checked) pool.save(checked);
-    }, saved?.alternate?.peak,
+    }, saved?.alternate?.peak, saved?.alternate?.ties,
   ) : undefined;
   progress.baselineReady = true;
   progress.protection = pool.protection;
@@ -153,11 +180,13 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
     layout: pool.best?.layout ?? initial,
     progress: { ...progress, feasible: !!pool.best },
     resume: progress.proof ? undefined : {
-      key, baseline, fork, rounds: progress.rounds, nextSeed, patternIndex, peak: pool.peak, seeds: seeds.slice(),
-      cursor: cursor && { depth: cursor.depth, choices: cursor.choices.slice() },
+      key, layoutKey: layoutKey(pool.best?.layout ?? initial), baseline, fork,
+      rounds: progress.rounds, nextSeed, repairRound, patternIndex, peak: pool.peak, ties: pool.ties, seeds: seeds.slice(),
+      rowBoundDone, cursor: cursor && { depth: cursor.depth, choices: cursor.choices.slice() },
       near: !pool.best && near.length ? near.slice() : undefined,
       alternate: !pool.best && alternate?.best ? {
-        best: alternate.best.layout, peak: alternate.peak, nextSeed: otherSeed, seeds: otherSeeds.slice(),
+        best: alternate.best.layout, peak: alternate.peak, ties: alternate.ties,
+        nextSeed: otherSeed, seeds: otherSeeds.slice(),
       } : undefined,
     },
   });
@@ -179,9 +208,22 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
   }
 
   if (progress.phase === 'exact') {
+    const terrain = { ...params, rows: baseline.rows, cols: baseline.cols, obstacles: baseline.obstacles };
+    if (!rowBoundDone && !pool.best && pool.protection) {
+      if (flowerRowInfeasible(terrain, pool.minChecks, pool.minTotal, pool.protection.blocked, stop)) {
+        progress.proof = 'infeasible';
+        return snapshot();
+      }
+      // 限时中断没有排除任何阵型。下次重试这一短步骤，已完成的探测则不再重复。
+      if (stop()) {
+        progress.timedOut = true;
+        return snapshot();
+      }
+      rowBoundDone = true;
+    }
     // 旧枚举的无约束上界仅在已达到时足以证明，否则按现在的保护条件重新定界。
     const exact = pool.lowerBound() >= upper - 1e-10 ? { status: 'complete' as const } :
-      searchFlowerExact({ ...params, rows: baseline.rows, cols: baseline.cols, obstacles: baseline.obstacles }, {
+      searchFlowerExact(terrain, {
         resume: cursor, stop, consider: pool.considerGrid(baseline), lowerBound: pool.lowerBound,
         minimumYield: pool.minTotal, maxByproduct: pool.maxByproduct,
         minChecks: pool.minChecks, minimums: pool.floors,
@@ -245,6 +287,19 @@ export function searchFlowerPlan(input: Params, initial: Layout, options: Search
   let lastImprovement = progress.rounds;
   while (!stop()) {
     const before = pool.best;
+    // 混种尚无达标阵时，交替从 DEEP 和预览修复缺口。前期与原搜索交错，
+    // 后续降低频率，确保仍能沿无下限的独立路径寻找候选。
+    if (!before && alternate && pool.minChecks.length > 1 &&
+        repairRound < (nextSeed < 6 ? 2 * (nextSeed + 1) : 12 + Math.floor((nextSeed - 6) / 4))) {
+      const round = repairRound++;
+      if (!repairFlowerBatch(params, round % 2 ? options.quick ?? initial : baseline, { round, stop, pool })) break;
+      progress.rounds++;
+      if (pool.best) {
+        lastImprovement = progress.rounds;
+        report();
+      }
+      continue;
+    }
     const compare = !before && alternate && otherSeed < nextSeed;
     const path = compare ? alternate : pool;
     const starts = compare ? otherSeeds : seeds;
