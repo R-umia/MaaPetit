@@ -9,6 +9,7 @@ node client/benchmarks/flowerQuality.mjs --score
 # 先看典型输入和混合参数，再单独测试逐色下限
 node client/benchmarks/flowerQuality.mjs demo holdout
 node client/benchmarks/flowerQuality.mjs holdout --protect
+node client/benchmarks/flowerQuality.mjs holdout --protect-quick --json
 
 # 测短预算，逐行输出 JSON，最后一行包含运行参数和汇总
 node client/benchmarks/flowerQuality.mjs stress fresh --seconds 1 --json
@@ -29,6 +30,16 @@ node client/benchmarks/flowerQuality.mjs
 前五行共 1,494 组历史回归。样本有意覆盖边界，含超出看板范围的求解层输入。组名沿用历史分组，已参与调优的输入不作盲测。
 
 默认比较当前输入的原版完整 DEEP 与限时优化结果，每次上限 5 秒，`--seconds` 可选 1～30 的整数。用 `--protect` 时，取原版 DEEP 的每种目标色解析期望作为对应下限。出现硬约束或评分校验错误时，脚本打印组名和组内下标并以非零状态退出。若预算短到无法取得完整 DEEP，检查是否保留 QUICK，单独计入 `noBaseline`。缺配方与库存不足也计入此列。
+
+### 从 QUICK 预览保留当前期望
+
+`--protect-quick` 模拟在点击深度优化前，为每种有产出的目标色设置当前期望下限。与界面一致，使用未四舍五入的解析值。主目标及逐色期望与 QUICK 比较，串色、受阻、孤株、可摆放尺寸和逐色判定仍以原版完整 DEEP 为保护条件。该选项与 `--score`、`--protect` 互斥。
+
+- `feasible` 是满足全部约束的组数，只有这些结果计入 `up/same/down`。`optimal` 是其中已证明主目标最优的组数。
+- `unmet` 是取得完整 DEEP 后仍未找到符合所有约束的方案的组数。其中 `infeasible` 表示已有不可行证明，其他组仅代表本轮未找到。`unmet` 和 `noBaseline` 均须原样保留 QUICK。
+- `--json` 中的 `before` 和 `delta` 以 QUICK 为参照，`deep` 和 `deltaDeep` 记录原版 DEEP 及相对它的变化。原版 DEEP 可能违反本次下限，`belowDeep` 单独列出主目标低于该参考值的可行结果数。回退时不输出两项差值。
+
+### 通用统计
 
 - `up/same/down` 按各自选定的主目标计数，比较容差为 10⁻⁶。`yieldDown` 统计总期望下降，`mixedDown` 统计多目标中至少一个花色期望下降。分色与总量均来自原版展示端的解析计算。分布采样数降至 64，基准不解读抽样分布。
 - `oldMs` 是原版 DEEP 耗时，`first` 为首次收到可用检查点的耗时，`ms` 为本次优化总耗时。均用毫秒，P50、P95 取向上取整的分位次序。时长不含 QUICK、Worker 通信、渲染及基准自身的独立复算。

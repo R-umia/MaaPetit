@@ -11,7 +11,8 @@ const root = new URL('../../', import.meta.url);
 const { values, positionals } = parseArgs({
   options: {
     seconds: { type: 'string', default: '5' }, shard: { type: 'string', default: '1/1' },
-    score: { type: 'boolean' }, protect: { type: 'boolean' }, json: { type: 'boolean' },
+    score: { type: 'boolean' }, protect: { type: 'boolean' }, 'protect-quick': { type: 'boolean' },
+    json: { type: 'boolean' },
   },
   allowPositionals: true,
 });
@@ -19,7 +20,9 @@ const seconds = Number(values.seconds);
 const [shard, shards, extra] = values.shard.split('/').map(Number);
 assert(Number.isInteger(seconds) && seconds >= 1 && seconds <= 30, '--seconds 1..30');
 assert(extra === undefined && Number.isInteger(shard) && Number.isInteger(shards) && shard >= 1 && shard <= shards, '--shard i/n');
-assert(!(values.protect && values.score), '--protect requires extended search');
+const protectQuick = values['protect-quick'];
+assert([values.score, values.protect, protectQuick].filter(Boolean).length <= 1,
+  'Choose only one of --score, --protect and --protect-quick');
 
 registerHooks({
   resolve(name, context, next) {
@@ -100,22 +103,47 @@ function compare(p, row, reversed) {
     const ms = performance.now() - middle;
     return { ...result, quick, quickMs: middle - start, ms, first: first ?? (result.progress?.feasible ? ms : null) };
   }
-  const early = reversed && !values.protect ? execute(test, true) : null;
+  const early = reversed && !values.protect && !protectQuick ? execute(test, true) : null;
   const before = execute(original, false);
   if (!values.score) row.before = audit(p, before.layout);
   if (values.protect) row.minimums = Object.fromEntries(row.before.targetColors.map((c, i) => [c, row.before.expected[i]]));
+  const budget = hy.flowerBudget(p);
+  if (protectQuick) {
+    // 模拟在 QUICK 预览上逐色点“保留”。界面跳过零值，使用未四舍五入的解析期望。
+    row.deep = row.before;
+    row.before = audit(p, before.quick);
+    const { expected } = test.inspectFlowerLayout(budget, before.quick);
+    assert(row.before.expected.every((v, i) => Math.abs(v - expected[i]) < 1e-8), 'QUICK expectation');
+    row.minimums = Object.fromEntries(row.before.targetColors.flatMap((c, i) => expected[i] > 0 ? [[c, expected[i]]] : []));
+  }
   const after = early ?? execute(test, true);
   Object.assign(row, { oldQuickMs: before.quickMs, oldMs: before.ms, quickMs: after.quickMs, ms: after.ms });
   assert(isDeepStrictEqual(before.quick, after.quick), 'QUICK mismatch');
   if (values.score) return assert(isDeepStrictEqual(before.layout, after.layout), 'DEEP mismatch');
-  const a = row.before;
+  const a = row.deep ?? row.before;
   const b = audit(p, after.layout);
   row.after = b;
   row.first = after.first;
   row.progress = after.progress;
-  row.delta = b.primary - a.primary;
-  row.drop = a.expected.some((v, i) => b.expected[i] < v - eps);
-  const budget = hy.flowerBudget(p);
+  if (protectQuick) {
+    const { baselineReady, feasible, proof } = after.progress;
+    assert(b.primary >= row.before.primary - eps, 'QUICK primary objective');
+    if (proof) assert(baselineReady && proof === (feasible ? 'optimal' : 'infeasible'), 'invalid proof');
+    if (!feasible) {
+      // 原阵本身满足用户设的期望下限，但可能不满足 DEEP 的判定、受阻等保护条件。
+      assert.equal(after.first, null, 'lost feasible checkpoint');
+      assert(isDeepStrictEqual(before.quick, after.layout), 'changed QUICK without a feasible candidate');
+      if (baselineReady) return;
+    } else {
+      assert(baselineReady, 'feasible without DEEP baseline');
+      row.deltaDeep = b.primary - a.primary;
+    }
+  }
+  // --protect-quick 的回退不计入可行解的得分变化，其余模式仍统计所有返回值。
+  if (!protectQuick || after.progress.feasible) {
+    row.delta = b.primary - row.before.primary;
+    row.drop = row.before.expected.some((v, i) => b.expected[i] < v - eps);
+  }
   if (!after.progress.baselineReady) {
     assert(after.progress.timedOut || budget.insufficient || !budget.recipes.length, 'missing DEEP result');
     return assert(isDeepStrictEqual(after.quick, after.layout), 'unverified fallback');
@@ -130,7 +158,7 @@ function compare(p, row, reversed) {
   assert(b.blocked <= a.blocked && b.isolated <= a.isolated, 'blocked or isolated');
   assert(Math.max(a.rows, a.cols) > hy.MAX_PLACEMENT_SIDE || Math.max(b.rows, b.cols) <= hy.MAX_PLACEMENT_SIDE, 'placement');
   assert(a.checks.every((v, i) => b.checks[i] >= (a.checks.length > 1 ? v : Math.min(1, v))), 'per-color checks');
-  if (values.protect) assert(a.expected.every((v, i) => b.expected[i] >= v - 1e-9), 'per-color floor');
+  if (row.minimums) assert(b.targetColors.every((c, i) => b.expected[i] >= (row.minimums[c] ?? 0) - 1e-9), 'per-color floor');
 }
 
 function summary(rows) {
@@ -142,6 +170,13 @@ function summary(rows) {
     mixed: count(r => r.before?.expected.length > 1), mixedDown: count(r => r.drop && r.before.expected.length > 1),
     proof: count(r => r.progress?.proof), timeout: count(r => r.progress?.timedOut),
     noBaseline: count(r => !r.progress?.baselineReady),
+  });
+  if (protectQuick) Object.assign(output, {
+    feasible: count(r => r.progress?.feasible),
+    unmet: count(r => r.progress?.baselineReady && !r.progress.feasible),
+    infeasible: count(r => r.progress?.proof === 'infeasible'),
+    optimal: count(r => r.progress?.proof === 'optimal'),
+    belowDeep: count(r => r.deltaDeep < -eps),
   });
   for (const field of values.score ? ['oldQuickMs', 'quickMs', 'oldMs', 'ms'] : ['oldMs', 'first', 'ms']) {
     const times = rows.map(r => r[field]).filter(Number.isFinite).sort((a, b) => a - b);
