@@ -1163,6 +1163,7 @@ function createScoringContext(
     targetCount, pairTargets, neighborRanks: new Uint8Array(8), neighborTargets: new Uint8Array(8),
     padCols, paddedGrid, neighborOffsets, contributions, slots: createSlotBuffer(paddedGrid.length, effectiveRate),
     source: { mask: 0, targets: 0, others: 0, neighbors: 0 },
+    stop: undefined as (() => boolean) | undefined, evaluations: 0,
   };
 }
 
@@ -1230,10 +1231,15 @@ export function fastEvaluateGrid(grid: Int8Array, ctx: FastMultiEvalContext): Ca
   return evaluatePaddedGrid(grid, ctx);
 }
 
+/** 原求解路径未完整结束。限时调用方应保留原阵，不能将中途的局部最优作为保护基线。 */
+export class FlowerSearchInterrupted extends Error {}
+
 function evaluatePaddedGrid(
   grid: Int8Array, ctx: FastMultiEvalContext, checksByRank?: number[], expectedByTarget?: number[],
   checksByTarget?: number[],
 ): CandidateScore {
+  // 单配方、星形和通用混种的配比探测、种子评分与局部搜索均经过这里。
+  if (ctx.stop && (ctx.evaluations++ & 63) === 0 && ctx.stop()) throw new FlowerSearchInterrupted();
   const { rows, cols, padCols, paddedGrid, slots, targetCount } = ctx;
   const byColor = expectedByTarget !== undefined && targetCount > 1;
   if (byColor && !slots.byColor.length) slots.byColor = new Uint32Array(slots.total.length * targetCount);
@@ -1344,6 +1350,7 @@ function solveOnCanvas(
   effectiveRate: number,
   expanded: boolean,
   fastProbe = false,
+  stop?: () => boolean,
 ): { grid: Int8Array; score: CandidateScore; usedA: number; usedB: number } {
   const total = rows * cols;
   const ctx = createFastEvalContext(
@@ -1355,6 +1362,7 @@ function solveOnCanvas(
     bByproduct,
     effectiveRate,
   );
+  ctx.stop = stop;
 
   const playable: number[] = [];
   for (let i = 0; i < total; i++) {
@@ -2076,7 +2084,9 @@ function solveOnCanvas(
  * 支持：不限空间（无限草地自动紧凑裁剪）、自由圈定地形（含障碍物 + 开放/封闭边界切换）、
  * 指定亲本数量、按总株数自动配比 A:B、避串色/严格防串色，以及最高判定 / 最高期望双目标。
  */
-export function solveOptimalFlowerLayout(params: SolveLayoutParams, expanded = false): SolveLayoutResult {
+export function solveOptimalFlowerLayout(
+  params: SolveLayoutParams, expanded = false, stop?: () => boolean,
+): SolveLayoutResult {
   const selfCross = params.parentA === params.parentB;
   const aByproduct =
     !selfCross &&
@@ -2159,6 +2169,7 @@ export function solveOptimalFlowerLayout(params: SolveLayoutParams, expanded = f
         params.effectiveRate,
         expanded,
         fastProbe,
+        stop,
       );
       if (
         !bestSolution ||
@@ -2212,6 +2223,8 @@ export function solveOptimalFlowerLayout(params: SolveLayoutParams, expanded = f
       params.objective,
       params.effectiveRate,
       expanded,
+      false,
+      stop,
     );
     bestSolution = { ...sol, reqA, reqB };
   }
@@ -3236,7 +3249,10 @@ export function summarizeFlowerLayout(params: SolveMultiRecipeParams, cells: Sol
  * - 共享亲本无副产物星形：先求二色布局，再按目标优先级分配高判定位置，同级均衡；
  * - 链式混种或含副产物风险的多配方组合：走通用 K 色拓扑分段 + 局部搜索引擎。
  */
-export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams, expanded = false): SolveMultiRecipeResult {
+export function solveMultiRecipeFlowerLayout(
+  params: SolveMultiRecipeParams, expanded = false, stop?: () => boolean,
+): SolveMultiRecipeResult {
+  if (stop?.()) throw new FlowerSearchInterrupted();
   const budget = flowerBudget(params);
   const { recipes, quantityMode: effectiveQuantityMode, totalCount, colorCounts } = budget;
   if (recipes.length === 0 || budget.insufficient) {
@@ -3284,7 +3300,7 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams, exp
       strictNoByproduct: params.strictNoByproduct,
       objective: params.objective,
       effectiveRate: params.effectiveRate,
-    }, expanded);
+    }, expanded, stop);
     return {
       rows: res.rows,
       cols: res.cols,
@@ -3368,7 +3384,7 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams, exp
       strictNoByproduct: params.strictNoByproduct && hubHasSelfByproduct,
       objective: params.objective,
       effectiveRate: params.effectiveRate,
-    }, expanded);
+    }, expanded, stop);
     if (effectiveQuantityMode === 'auto_split' && baseRes.usedB < secondaries.length) {
       baseRes = solveOptimalFlowerLayout({
         family: params.family,
@@ -3387,7 +3403,7 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams, exp
         strictNoByproduct: params.strictNoByproduct && hubHasSelfByproduct,
         objective: params.objective,
         effectiveRate: params.effectiveRate,
-      }, expanded);
+      }, expanded, stop);
     }
 
     // 副亲本贡献包括自身发起的判定和相邻公共亲本发起的判定。受阻只影响发起方。
@@ -3525,6 +3541,7 @@ export function solveMultiRecipeFlowerLayout(params: SolveMultiRecipeParams, exp
     params.effectiveRate,
     params.targetRanks,
   );
+  ctx.stop = stop;
   const solve = (context: FastMultiEvalContext, balancedGrid?: Int8Array) => solveMultiColorOnCanvas(
     context,
     workObstacles,

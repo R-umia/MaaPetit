@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   FLOWER_RECIPES,
+  FlowerSearchInterrupted,
   TRIAL_RECIPES,
   computeEffectiveBreedingRate,
   createFastEvalContext,
@@ -11,7 +12,9 @@ import {
   fastEvaluateMultiGrid,
   getFamilyRecipes,
   getMultiRecipeTopology,
+  solveMultiRecipeFlowerLayout,
   type FlowerRecipe,
+  type SolveMultiRecipeParams,
 } from '../src/utils/flowerHybrid';
 
 // Independent 3×3 oracle. Enumerate coordinates, retain the orthogonal slots when
@@ -43,6 +46,26 @@ function naive(grid: Int8Array, open: boolean, self: boolean, rate: number) {
 }
 
 describe('flower scoring equivalence', () => {
+  it.each([
+    getFamilyRecipes('winter_adonis').slice(0, 1),
+    getFamilyRecipes('winter_adonis').slice(0, 2),
+    getFamilyRecipes('violet').slice(0, 3),
+  ].map(recipes => ({ kind: getMultiRecipeTopology(recipes).kind, recipes })))(
+    'interrupts the $kind canvas search without changing a completed run', ({ recipes }) => {
+      const params: SolveMultiRecipeParams = {
+        family: recipes[0].family, recipes, targetRanks: { primrose: 1 },
+        rows: 7, cols: 7, spaceMode: 'custom', boundaryMode: 'open_grass',
+        quantityMode: 'auto_split', totalCount: 20, colorCounts: {},
+        objective: 'max_expected', effectiveRate: 0.08, strictNoByproduct: true,
+      };
+      let polls = 0;
+      expect(() => solveMultiRecipeFlowerLayout(params, true, () => ++polls === 4))
+        .toThrow(FlowerSearchInterrupted);
+      const expected = solveMultiRecipeFlowerLayout(params, true);
+      expect(solveMultiRecipeFlowerLayout(params, true, () => false)).toEqual(expected);
+    },
+  );
+
   it.each([false, true])('exhausts 3×3 grids with zero or one obstacle (open=%s)', open => {
     for (const self of [false, true]) {
       const radix = self ? 2 : 3;
