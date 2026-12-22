@@ -5,7 +5,8 @@ import { FlowerWorkbenchModal } from '@/components/FlowerWorkbenchModal';
 import i18n from '@/i18n';
 import { FLOWER_INVENTORY_KEY } from '@/utils/flowerBoard';
 import { defaultFlowerPlan, FLOWER_PLAN_KEY } from '@/utils/flowerPlan';
-import { summarizeFlowerLayout } from '@/utils/flowerHybrid';
+import * as gardenView from '@/utils/flowerGardenView';
+import * as hybrid from '@/utils/flowerHybrid';
 import { getColorName } from '@/utils/flowerLabels';
 import { inspectFlowerLayout } from '@/utils/flowerSolver';
 import { FLOWER_SECONDS_KEY } from '@/utils/flowerTimeBudget';
@@ -63,7 +64,7 @@ function sendQuickLayout() {
   const cells = [...'.ow..wowr..rwow.....'].map(c => c === '.' ? null
     : { family: params.family, color: colors[c as keyof typeof colors] });
   const layout = { rows: 4, cols: 5, cells, boundaryMode: params.boundaryMode,
-    obstacles: Array(20).fill(false), ...summarizeFlowerLayout(params, cells) };
+    obstacles: Array(20).fill(false), ...hybrid.summarizeFlowerLayout(params, cells) };
   worker.send({ id, inputKey, sequence: 1, kind: 'quick', layout });
 }
 
@@ -187,6 +188,34 @@ function changeNumber(label: string, value: number) {
   Object.defineProperty(input, 'valueAsNumber', { configurable: true, value });
   act(() => input.input(String(value)));
 }
+
+it('updates search rounds without rebuilding grid labels or recomputing the yield distribution', () => {
+  const labels = vi.spyOn(gardenView, 'columnLabel');
+  const distribution = vi.spyOn(hybrid, 'estimateYieldDistribution');
+  try {
+    act(() => button('optimizeLayout')!.click());
+    const { id, inputKey, result } = improvedReply();
+    labels.mockClear();
+    distribution.mockClear();
+    for (let sequence = 1; sequence <= 20; sequence++) {
+      worker.send({ id, inputKey, sequence, kind: 'progress',
+        progress: { ...result.progress, rounds: sequence, timedOut: false } });
+    }
+    expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.rounds', { count: 20 }));
+    expect(worker.postMessage).toHaveBeenCalledTimes(2);
+    expect(labels).not.toHaveBeenCalled();
+    expect(distribution).not.toHaveBeenCalled();
+
+    act(() => button('gardenHeat')!.click());
+    expect(labels).toHaveBeenCalled();
+    act(() => button('cancelOptimization')!.click());
+    act(() => button('clearGarden')!.click());
+    expect(distribution).toHaveBeenCalled();
+  } finally {
+    labels.mockRestore();
+    distribution.mockRestore();
+  }
+});
 
 it.each(['save', 'reminder'])('keeps the reviewed layout and cursor after an equivalent stock update (%s)', action => {
   changeNumber('橙 数量', 4);

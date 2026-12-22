@@ -62,7 +62,10 @@ export function useFlowerPlan(
     setMaxCountDraft(String(value));
   }, []);
   // 只保存选择和地形等设置，跳过数量草稿和临时试算。
-  const settings = JSON.stringify({ plan: flowerPlanSettings(plan), showSimulator });
+  const settings = useMemo(
+    () => JSON.stringify({ plan: flowerPlanSettings(plan), showSimulator }),
+    [plan, showSimulator],
+  );
   const planSaveFailed = useSaveWorkbenchProgress(FLOWER_PLAN_KEY, settings, open, String);
   const maxCountSaveFailed = useSaveWorkbenchProgress(MAX_COUNT_STORAGE_KEY, maxFlowerCount, open, String, {
     load: loadMaxFlowerCount, apply: applyStoredMaxFlowerCount,

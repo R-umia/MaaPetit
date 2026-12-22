@@ -70,7 +70,6 @@ export function useFlowerInventory(open: boolean) {
     });
   };
 
-
   return {
     owned, setOwned, toggleOwned, setFamilyOwnedAll, inventory, setInventory, ledger, setLedger, available,
     saveFailed, inventorySaveFailed, ledgerFailed,

@@ -118,9 +118,8 @@ export function FlowerWorkbenchModal({
     if (nextLedger !== ledger) setLedger(nextLedger);
     setInventory(next);
     // 和试算用的一样把商店花当无限：扫描改了商店花的手头数量，也不该冲掉试算里手填的值
-    const previousAvailable = withShopFlowers(availableStock(inventory, ledger));
     const nextAvailable = withShopFlowers(availableStock(next, nextLedger));
-    const { affectsPlan, remaining } = syncParentDraft(simFamily, parentColors, colorCounts, previousAvailable, nextAvailable);
+    const { affectsPlan, remaining } = syncParentDraft(simFamily, parentColors, colorCounts, available, nextAvailable);
     if (affectsPlan) (keepLayout ? updatePlan : reSolve)({ quantityMode: 'fixed_pair', colorCounts: remaining });
     else if (remaining !== colorCounts) updatePlan({ colorCounts: remaining });
   };
@@ -306,24 +305,27 @@ export function FlowerWorkbenchModal({
       {/* 主体滚动区 */}
       <div key={tab} className={clsx(isPage ? 'grow shrink-0' : 'flex-1 min-h-0 overflow-y-auto', 'px-[var(--mp-page-gutter,24px)] py-5 space-y-5')}>
         {tab === 'dye' && <div hidden={!isPage && !!detail}>{dye.panel}</div>}
-        {!isPage && detail ? <div key={flowerKey(detail.family, detail.color)} className="space-y-4">
-          <HandbookBack onBack={() => setDetail(null)} />
-          {detailContent}
-        </div> : <>
+        {!isPage && detail ? (
+          <div key={flowerKey(detail.family, detail.color)} className="space-y-4">
+            <HandbookBack onBack={() => setDetail(null)} />
+            {detailContent}
+          </div>
+        ) : (
+          <>
+            {tab === 'recipes' && (
+              <FlowerCatalog
+                filters={filters} owned={owned} setOwned={setOwned} inventory={inventory} available={available}
+                toggleOwned={toggleOwned} setStock={setStock} setFamilyOwnedAll={setFamilyOwnedAll}
+                clearInventory={() => changeInventory({}, false, reconcileStockNotes(ledger, inventory, {}, true))}
+                onSearchAggregator={onSearchAggregator} onDetail={setDetail} onSimulate={handleSimulateRecipe}
+              />
+            )}
 
-          {tab === 'recipes' && (
-            <FlowerCatalog
-              filters={filters} owned={owned} setOwned={setOwned} inventory={inventory} available={available}
-              toggleOwned={toggleOwned} setStock={setStock} setFamilyOwnedAll={setFamilyOwnedAll}
-              clearInventory={() => changeInventory({}, false, reconcileStockNotes(ledger, inventory, {}, true))}
-              onSearchAggregator={onSearchAggregator} onDetail={setDetail} onSimulate={handleSimulateRecipe}
-            />
-          )}
-
-          {tab === 'simulator' && (
-            <SimulatorPanel model={planModel} solver={solver} stock={stockControls} garden={garden} />
-          )}
-          </>}
+            {tab === 'simulator' && (
+              <SimulatorPanel model={planModel} solver={solver} stock={stockControls} garden={garden} />
+            )}
+          </>
+        )}
       </div>
       {isPage && detail && (
         <DialogFrame

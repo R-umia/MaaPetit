@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { FlowerPlacementPanel } from '../FlowerPlacementPanel';
 import { handbookSelected } from '../handbook/HandbookUI';
 import { getFlowerDisplayName } from '@/utils/flowerLabels';
@@ -36,6 +37,118 @@ interface SimulatorProps {
   stock: StockControls;
   solver: ReturnType<typeof useFlowerOptimization>;
 }
+
+interface CapacityProps extends Pick<GardenView, 'displayRows' | 'displayCols' | 'displayCells' | 'displayObstacles'> {
+  ledger: StockControls['ledger'];
+  trial: boolean;
+  disabled: boolean;
+  computing: boolean;
+}
+
+// 区块承载、花种统计与摆放预留只读显示布局，优化轮次变化时无需遍历花田。
+const GardenCapacity = memo(function GardenCapacity({
+  displayRows, displayCols, displayCells, displayObstacles, ledger, trial, disabled, computing,
+}: CapacityProps) {
+  const { t } = useTranslation();
+  const CHUNK_LOAD_LIMIT = 10000;
+  const FLOWER_UNIT_LOAD = 75;
+  const CHUNK_FLOWER_CAP = Math.floor(CHUNK_LOAD_LIMIT / FLOWER_UNIT_LOAD);
+  const speciesCounts = new Map<string, { key: string; name: string; color: string; count: number }>();
+  let totalFlowers = 0;
+  for (let i = 0; i < displayCells.length; i++) {
+    if (displayObstacles[i]) continue;
+    const cell = displayCells[i];
+    if (!cell) continue;
+    totalFlowers += 1;
+    const key = `${cell.family}:${cell.color}`;
+    const prev = speciesCounts.get(key);
+    if (prev) {
+      prev.count += 1;
+    } else {
+      speciesCounts.set(key, {
+        key,
+        name: getFlowerDisplayName(cell.family, cell.color),
+        color: COLOR_SWATCHES[cell.color]?.bg ?? '#3b82f6',
+        count: 1,
+      });
+    }
+  }
+  const totalLoad = totalFlowers * FLOWER_UNIT_LOAD;
+  const isOverCap = totalFlowers > CHUNK_FLOWER_CAP;
+  const capPct = Math.min(100, Math.round((totalFlowers / CHUNK_FLOWER_CAP) * 100));
+  const speciesList = Array.from(speciesCounts.values()).sort((a, b) => b.count - a.count);
+
+  return (
+    <div className="mp-surface p-4 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-semibold text-text-primary inline-flex items-center gap-1.5">
+          <Flower2 className="h-3.5 w-3.5 text-accent" />
+          <span>{t('flowerWorkbench.capacityReferenceTitle', { cap: CHUNK_FLOWER_CAP })}</span>
+        </span>
+        <div className="flex items-center gap-2 font-mono tabular-nums">
+          <span className="text-text-secondary">
+            {t('flowerWorkbench.capacityReferenceLoad', { load: totalLoad.toLocaleString(uiLanguage()), limit: CHUNK_LOAD_LIMIT.toLocaleString(uiLanguage()) })}
+          </span>
+          <span
+            className={clsx(
+              'rounded-md px-2 py-0.5 font-semibold',
+              isOverCap
+                ? 'bg-error/15 text-error'
+                : 'bg-success/15 text-success',
+            )}
+          >
+            {t('flowerWorkbench.capacityReferenceFlowers', { total: totalFlowers, cap: CHUNK_FLOWER_CAP })}
+          </span>
+        </div>
+      </div>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-bg-tertiary">
+        <div
+          className={clsx(
+            'h-full rounded-full transition-all duration-300',
+            isOverCap ? 'bg-error' : 'bg-accent',
+          )}
+          style={{ width: `${capPct}%` }}
+        />
+      </div>
+      {isOverCap && (
+        <div className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/12 px-3 py-2 text-xs font-medium text-warning">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>
+            {t('flowerWorkbench.capacityReferenceExceeded', { total: totalFlowers, cap: CHUNK_FLOWER_CAP })}
+          </span>
+        </div>
+      )}
+      {speciesList.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <div aria-hidden="true" className="flex h-2 w-full overflow-hidden rounded-full border border-border">
+            {speciesList.map(sp => (
+              <span key={sp.key} style={{ backgroundColor: sp.color, flex: sp.count }} />
+            ))}
+          </div>
+          {speciesList.map((sp) => (
+            <span
+              key={sp.key}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-2 py-0.5 text-xs text-text-primary tabular-nums"
+            >
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-full shrink-0 border border-black/15"
+                style={{ backgroundColor: sp.color }}
+              />
+              <span>{sp.name}</span>
+              <strong className="font-mono text-text-secondary">×{sp.count}</strong>
+            </span>
+          ))}
+        </div>
+      )}
+      {trial && <p className="text-warning">{t('flowerWorkbench.trialOnly')}</p>}
+      <FlowerPlacementPanel reserve={Object.fromEntries(displayCells.flatMap(cell => cell ?
+        [[getFlowerIconName(cell.family, cell.color), ledger[flowerKey(cell.family, cell.color)]?.reserve ?? 0]] : []))}
+        rows={displayRows} cols={displayCols} cells={displayCells}
+        obstacles={displayObstacles} disabled={disabled}
+        computing={computing} />
+    </div>
+  );
+});
 
 export function SimulatorPanel({ model, garden, stock, solver }: SimulatorProps) {
   const { t } = useTranslation();
@@ -265,107 +378,12 @@ export function SimulatorPanel({ model, garden, stock, solver }: SimulatorProps)
           )}
         </div>
 
-        {/* 16×16 区块承载上限监控条（10000 ÷ 75 = 133 朵）+ 花种株数汇总 */}
-        {(() => {
-          const CHUNK_LOAD_LIMIT = 10000;
-          const FLOWER_UNIT_LOAD = 75;
-          const CHUNK_FLOWER_CAP = Math.floor(CHUNK_LOAD_LIMIT / FLOWER_UNIT_LOAD);
-          const speciesCounts = new Map<string, { key: string; name: string; color: string; count: number }>();
-          let totalFlowers = 0;
-          for (let i = 0; i < displayCells.length; i++) {
-            if (displayObstacles[i]) continue;
-            const cell = displayCells[i];
-            if (!cell) continue;
-            totalFlowers += 1;
-            const key = `${cell.family}:${cell.color}`;
-            const prev = speciesCounts.get(key);
-            if (prev) {
-              prev.count += 1;
-            } else {
-              speciesCounts.set(key, {
-                key,
-                name: getFlowerDisplayName(cell.family, cell.color),
-                color: COLOR_SWATCHES[cell.color]?.bg ?? '#3b82f6',
-                count: 1,
-              });
-            }
-          }
-          const totalLoad = totalFlowers * FLOWER_UNIT_LOAD;
-          const isOverCap = totalFlowers > CHUNK_FLOWER_CAP;
-          const capPct = Math.min(100, Math.round((totalFlowers / CHUNK_FLOWER_CAP) * 100));
-          const speciesList = Array.from(speciesCounts.values()).sort((a, b) => b.count - a.count);
-
-          return (
-            <div className="mp-surface p-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-text-primary inline-flex items-center gap-1.5">
-                  <Flower2 className="h-3.5 w-3.5 text-accent" />
-                  <span>{t('flowerWorkbench.capacityReferenceTitle', { cap: CHUNK_FLOWER_CAP })}</span>
-                </span>
-                <div className="flex items-center gap-2 font-mono tabular-nums">
-                  <span className="text-text-secondary">
-                    {t('flowerWorkbench.capacityReferenceLoad', { load: totalLoad.toLocaleString(uiLanguage()), limit: CHUNK_LOAD_LIMIT.toLocaleString(uiLanguage()) })}
-                  </span>
-                  <span
-                    className={clsx(
-                      'rounded-md px-2 py-0.5 font-semibold',
-                      isOverCap
-                        ? 'bg-error/15 text-error'
-                        : 'bg-success/15 text-success',
-                    )}
-                  >
-                    {t('flowerWorkbench.capacityReferenceFlowers', { total: totalFlowers, cap: CHUNK_FLOWER_CAP })}
-                  </span>
-                </div>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-bg-tertiary">
-                <div
-                  className={clsx(
-                    'h-full rounded-full transition-all duration-300',
-                    isOverCap ? 'bg-error' : 'bg-accent',
-                  )}
-                  style={{ width: `${capPct}%` }}
-                />
-              </div>
-              {isOverCap && (
-                <div className="flex items-center gap-2 rounded-xl border border-warning/40 bg-warning/12 px-3 py-2 text-xs font-medium text-warning">
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
-                  <span>
-                    {t('flowerWorkbench.capacityReferenceExceeded', { total: totalFlowers, cap: CHUNK_FLOWER_CAP })}
-                  </span>
-                </div>
-              )}
-              {speciesList.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <div aria-hidden="true" className="flex h-2 w-full overflow-hidden rounded-full border border-border">
-                    {speciesList.map(sp => (
-                      <span key={sp.key} style={{ backgroundColor: sp.color, flex: sp.count }} />
-                    ))}
-                  </div>
-                  {speciesList.map((sp) => (
-                    <span
-                      key={sp.key}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-2 py-0.5 text-xs text-text-primary tabular-nums"
-                    >
-                      <span
-                        className="inline-block h-2.5 w-2.5 rounded-full shrink-0 border border-black/15"
-                        style={{ backgroundColor: sp.color }}
-                      />
-                      <span>{sp.name}</span>
-                      <strong className="font-mono text-text-secondary">×{sp.count}</strong>
-                    </span>
-                  ))}
-                </div>
-              )}
-              {trial && <p className="text-warning">{t('flowerWorkbench.trialOnly')}</p>}
-              <FlowerPlacementPanel reserve={Object.fromEntries(displayCells.flatMap(cell => cell ?
-                [[getFlowerIconName(cell.family, cell.color), ledger[flowerKey(cell.family, cell.color)]?.reserve ?? 0]] : []))}
-                rows={displayRows} cols={displayCols} cells={displayCells}
-                obstacles={displayObstacles} disabled={trial || displayedParams.recipes.some(r => !!trialRecipe(r.id))}
-                computing={computing || (insufficient && !isManualOverride)} />
-            </div>
-          );
-        })()}
+        <GardenCapacity
+          displayRows={displayRows} displayCols={displayCols} displayCells={displayCells}
+          displayObstacles={displayObstacles} ledger={ledger} trial={trial}
+          disabled={trial || displayedParams.recipes.some(r => !!trialRecipe(r.id))}
+          computing={computing || (insufficient && !isManualOverride)}
+        />
 
         <GardenDiagnostics garden={garden} />
         {/* 交互式花田网格 */}
