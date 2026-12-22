@@ -244,6 +244,15 @@
           }
         },
         {
+          "slug": "develop/crop-planning-data",
+          "file": "develop/crop-planning-data.md",
+          "title": { "zh-cn": "种植规划数据与待核实规则", "en-us": "Crop Planning Data and Open Questions" },
+          "description": {
+            "zh-cn": "作物目录、单次库存、首熟日、焕彩条件概率及仍需核实的成王与复熟机制。",
+            "en-us": "Catalog sources, inventory snapshots, harvest dates, conditional probabilities and missing game rules."
+          }
+        },
+        {
           "slug": "develop/rhythm-audio",
           "file": "develop/rhythm-audio.md",
           "title": { "zh-cn": "节奏挑战音频识别", "en-us": "Rhythm Challenge Audio Recognition" },
