@@ -2,7 +2,9 @@
 
 This reference covers a single crop planning calculation. The modules live under `client/src/utils/`. For the existing catalog and Radiant tools, see [Workbenches](../manual/features/workbenches.md).
 
-## Reused data
+## Data shared with the community and player inputs
+
+The project shares its crop catalog, harvest counts, Radiant weights and pity rules with the community through the handbook and Radiant tool. The planner reuses these data. Players enter their stock and current pity count. Each base rate for Plump, Strange and King formation is labeled as an estimate or an observation when available.
 
 | Source | What the planner reads | Scope |
 | --- | --- | --- |
@@ -44,7 +46,7 @@ Players have confirmed that success consumes all four plants and failure consume
 
 ### Provisional rates and community calibration
 
-`PROVISIONAL_CROP_RATES` in `cropPlannerRates.ts` sets Plump, Strange and King formation to **10% each** for initial estimates. This common starting value lets the planner run without samples. Game data and community observations have yet to establish the actual rates. Each event has a different denominator, so adding the rates would be misleading.
+`PROVISIONAL_CROP_RATES` in `cropPlannerRates.ts` sets Plump, Strange and King formation to **10% each** for initial estimates. All three lack sufficient observations, so they share a provisional starting value. Each event has a different denominator, so adding the rates would be misleading. Calibration with community samples may change both the expected time to completion and the recommended plot allocation.
 
 | Event to calibrate | Denominator | Numerator |
 | --- | --- | --- |
@@ -57,11 +59,11 @@ Override each rate by seed ID and event. The snapshot saves rates and sources on
 - An omitted rate or an empty sample keeps the provisional estimate. An `assumption` supplies a percentage. An explicit `null` marks the rate as unknown and disables the estimate.
 - An `observation` records successes and attempts. For distinct records of the same crop and event under matching conditions, `poolCropObservations` adds successes and attempts separately. For example, 1/5 and 1/20 give 2/25, or 8%. An explicit 0% and a sample with zero successes such as 0/12 both give zero.
 
-Record the crop, neighboring plants, watering, fertilizer, date and whether the check was a retry. First checks and retries can be sampled separately. Flag unverified checks and exclude them from the denominator. Neighbor bonuses are weights. The 4% and 8% in fertilizer descriptions apply to gold three-star quality. Neither supplies a base rate for these events.
+Record the crop, neighboring plants, watering, fertilizer, date and whether the check was a retry. Whether first checks and retries have the same success rate remains unknown. Group records by condition and remove duplicates before pooling. Exclude unverified checks from the denominator. Neighbor bonuses are weights. The 4% and 8% in fertilizer descriptions apply to gold three-star quality. Neither supplies a base rate for these events.
 
 ### Radiant pity and probability per square
 
-The workbench already has five pity levels verified against `BCropMutantCheckCfg`. Ordinary King streaks of 0, 1, 2, 3 and 4 give Radiant chances of 10%, 20%, 50%, 60% and 100% **given the next successful King formation**. Failed checks do not increase the streak. The workbench stores a single manual value. Whether different crops share a streak in the game remains unknown.
+The planner and Radiant tool share the five pity levels in `RADIANT_PITY_TABLE`. Ordinary King streaks of 0, 1, 2, 3 and 4 give Radiant chances of 10%, 20%, 50%, 60% and 100% **given the next successful King formation**. The first tier's 10% applies to a different event from the provisional King formation rate. Failed checks do not increase the streak. The workbench stores a single manual value. Whether different crops share a streak in the game remains unknown.
 
 Multiply King formation probability by the conditional Radiant probability and the variant's share of the Radiant pool. With the provisional 10% King rate and a 30% share, a streak of 0 gives a 3% chance of that variant given a King and a **0.3%** chance per square. At a streak of 4, the chance per square rises to **3%**. If the King rate is unknown, the conditional figure remains available. If the streak is unknown, the chance of any King is still available.
 

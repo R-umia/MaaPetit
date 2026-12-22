@@ -9,7 +9,7 @@ export type CropTarget = { seedId: number } & (
   | { kind: 'variant'; fruitId: number }
 );
 
-// 观察值保留分母。样本频率和暂估百分数都不是游戏配置值。
+// 观测值保留成功数与判定总数，暂估值单独标记，避免混入社区样本。
 export type CropObservation = { source: 'observation'; successes: number; attempts: number };
 export type CropRate =
   | { source: 'assumption'; percent: number }
