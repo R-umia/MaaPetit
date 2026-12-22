@@ -1,8 +1,6 @@
 import { FlowerInsights } from './FlowerInsights';
 import { FlowerStock, RouteDetails, useFlowerCopy } from './FlowerStock';
-import {
-  reconcileStockNotes, availableStock, padSnapshotForManualLayout, requirements, validSnapshot,
-} from '@/utils/flowerJournal';
+import { reconcileStockNotes, availableStock, requirements } from '@/utils/flowerJournal';
 import { Slider } from '@/components/ui/Slider';
 import { PageFrame, PageHeader, PageHeaderTabs } from '@/components/ui/PageFrame';
 import { useModalFocusTrap } from './ui/Modal';
@@ -21,18 +19,16 @@ import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { getFlowerDetails, isShopFlower, withShopFlowers } from '@/utils/handbookFlowers';
 import { getColorName, getFamilyName, getFlowerDisplayName } from '@/utils/flowerLabels';
 import {
-  KNOWN_FLOWER_KEYS, MAX_FLOWER_STOCK, getInventoryLayoutInputs, getParentStockUpdate, syncParentDraft,
-  updateFlowerStock, type FlowerInventory,
+  KNOWN_FLOWER_KEYS, MAX_FLOWER_STOCK, getParentStockUpdate, syncParentDraft, updateFlowerStock,
+  type FlowerInventory,
 } from '@/utils/flowerBoard';
 import {
-  CUSTOM_GARDEN_MAX_SIZE, CUSTOM_GARDEN_MIN_SIZE, FLOWER_PLAN_KEY, MAX_MAX_FLOWER_COUNT, canEditFlowerLayout,
-  customFlowerPlan, defaultFlowerTrial, flowerPlanSettings, getTargetPriority, loadFlowerPlan,
-  selectedFlowerRecipes, switchFlowerFamily, type FlowerPlan,
+  CUSTOM_GARDEN_MAX_SIZE, CUSTOM_GARDEN_MIN_SIZE, MAX_MAX_FLOWER_COUNT, canEditFlowerLayout,
+  switchFlowerFamily,
 } from '@/utils/flowerPlan';
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { uiLanguage } from '@/i18n';
-import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
 import {
   FlowerOptimizationSettings, FlowerOptimizationStatus, useFlowerOptimization,
 } from './FlowerOptimization';
@@ -44,20 +40,16 @@ import {
   Maximize2, RotateCcw, Save, SlidersHorizontal, Sparkles, Trash2, Wand2, X,
 } from 'lucide-react';
 import {
-  COLOR_SWATCHES, FLOWER_FAMILIES, buildBreedingTree, canToggleMultiRecipe, computeEffectiveBreedingRate,
-  estimateYieldDistribution, evaluateGarden, flowerKey, flowerRoutes, trialRecipe, TRIAL_RECIPES,
-  getFamilyColorTiers, getFamilyRecipes, getFlowerIconName, getMultiRecipeByproductColors,
-  getMultiRecipeTopology, getWaterBonusPct, minimumFlowerParents, type FlowerColorId, type FlowerFamilyId,
-  type FlowerPlantCell, type FlowerRecipe, type QuantityMode, type SolveMultiRecipeParams,
+  COLOR_SWATCHES, FLOWER_FAMILIES, buildBreedingTree, estimateYieldDistribution, evaluateGarden, flowerKey,
+  flowerRoutes, trialRecipe, TRIAL_RECIPES, getFlowerIconName, getWaterBonusPct, type FlowerColorId,
+  type FlowerFamilyId, type FlowerPlantCell, type FlowerRecipe,
 } from '@/utils/flowerHybrid';
 import { FlowerCatalog, totalCatalogColors, useCatalogFilters } from './flowerWorkbench/FlowerCatalog';
 import { BreedingTreeView } from './flowerWorkbench/RecipeItems';
 import { useFlowerInventory } from './flowerWorkbench/useFlowerInventory';
+import { loadInitialFlowerPlan, useFlowerPlan, MIN_MAX_FLOWER_COUNT } from './flowerWorkbench/useFlowerPlan';
 import './flowerGarden.css';
 
-const MAX_COUNT_STORAGE_KEY = 'maapetit-flower-max-count-v1';
-const DEFAULT_MAX_FLOWER_COUNT = MAX_FLOWER_STOCK;
-const MIN_MAX_FLOWER_COUNT = 4;
 const CUSTOM_GARDEN_SIZE_OPTIONS = Array.from(
   { length: CUSTOM_GARDEN_MAX_SIZE - CUSTOM_GARDEN_MIN_SIZE + 1 },
   (_, idx) => CUSTOM_GARDEN_MIN_SIZE + idx,
@@ -83,21 +75,6 @@ interface FlowerWorkbenchModalProps {
   onJumpToStarsea?: (id: string) => void;
   /** Opens the aggregator's shop channel with this search (a 格连商店 seed). */
   onSearchAggregator?: (query: string) => void;
-}
-
-function loadMaxFlowerCount(): number {
-  try {
-    const raw = localStorage.getItem(MAX_COUNT_STORAGE_KEY);
-    if (raw !== null) {
-      const parsed = Number.parseInt(raw, 10);
-      if (Number.isFinite(parsed)) {
-        return Math.max(MIN_MAX_FLOWER_COUNT, Math.min(MAX_MAX_FLOWER_COUNT, parsed));
-      }
-    }
-  } catch {
-    // 忽略损坏的本地存储
-  }
-  return DEFAULT_MAX_FLOWER_COUNT;
 }
 
 function QuantityNumberInput({
@@ -177,7 +154,7 @@ export function FlowerWorkbenchModal({
 }: FlowerWorkbenchModalProps) {
   const { t } = useTranslation();
   const isPage = variant === 'page';
-  const [initial] = useState(() => ({ ...loadFlowerPlan(), maxFlowerCount: loadMaxFlowerCount() }));
+  const [initial] = useState(loadInitialFlowerPlan);
   const [tab, setTab] = useState<WorkbenchTab>(initial.showSimulator ? 'simulator' : 'recipes');
   const openTab = (next: WorkbenchTab) => {
     setDetail(null);
@@ -227,31 +204,19 @@ export function FlowerWorkbenchModal({
   const [diagnose, setDiagnose] = useState(false);
   const [inspected, inspect] = useState<number | null>(null);
   const l = useFlowerCopy();
-  const [plan, setPlan] = useState(initial.plan);
+  const planModel = useFlowerPlan(initial, open, tab === 'simulator', available);
   const {
-    spaceMode, customRows, customCols, customObstacles, boundaryMode, customTool,
-    simFamily, activeTargets, quantityMode, colorCounts, totalCount, strictNoByproduct,
-    objective, priorityMode, customOrder, guestWaterCount, npcWaterCount, baseRatePct,
-    brushColor, manualCells,
-  } = plan;
-  const updatePlan = (changes: Partial<FlowerPlan>) => setPlan(prev => ({ ...prev, ...changes }));
-  const reSolve = (changes: Partial<FlowerPlan> = {}) => updatePlan({ ...changes, manualCells: null });
-  const [maxFlowerCount, setMaxFlowerCount] = useState(initial.maxFlowerCount);
-  const [maxCountDraft, setMaxCountDraft] = useState<string>(() => String(maxFlowerCount));
-  const applyStoredMaxFlowerCount = useCallback((value: number) => {
-    setMaxFlowerCount(value);
-    setMaxCountDraft(String(value));
-  }, []);
+    simFamily, parentColors, colorCounts, updatePlan, reSolve, inputs, solveParams, spaceMode,
+    manualCells, chooseRecipe, planSaveFailed, maxCountSaveFailed, plan, setPlan, activeRecipe,
+    targetColors, customRows, customCols, boundaryMode, customTool, strictNoByproduct, objective,
+    priorityMode, guestWaterCount, npcWaterCount, baseRatePct, brushColor, maxFlowerCount,
+    setMaxFlowerCount, maxCountDraft, setMaxCountDraft, simTiers, trial, activeRecipes, multiTopology,
+    priority, moveTarget, isMultiRecipe, isSelfCross, familySupportsMultiRecipe, byproductRiskColors,
+    effectiveQuantityMode, missingRecipes, requiredParents, minTotalForAutoSplit, effTotalCount,
+    setParentColorCount, commitMaxFlowerCount, insufficient, handleResizeCustomGarden,
+    handleEnterCustomFromSolved, handleSelectSimRecipe, handleToggleMultiRecipe, restoreGarden,
+  } = planModel;
   const [isPainting, setIsPainting] = useState(false);
-
-  // 只在选中目标、优先级或地形等设置发生变化时写盘，跳过临时试算。
-  const settings = JSON.stringify({ plan: flowerPlanSettings(plan), showSimulator: tab === 'simulator' });
-  const planSaveFailed = useSaveWorkbenchProgress(FLOWER_PLAN_KEY, settings, open, String);
-
-  const maxCountSaveFailed = useSaveWorkbenchProgress(MAX_COUNT_STORAGE_KEY, maxFlowerCount, open, String, {
-    load: loadMaxFlowerCount,
-    apply: applyStoredMaxFlowerCount,
-  });
 
   useEffect(() => {
     if (!open) return;
@@ -259,51 +224,6 @@ export function FlowerWorkbenchModal({
     window.addEventListener('mouseup', onMouseUp);
     return () => window.removeEventListener('mouseup', onMouseUp);
   }, [open]);
-
-  const simTiers = useMemo(() => getFamilyColorTiers(simFamily), [simFamily]);
-  const trial = trialRecipe(plan.trialRoute)?.family === simFamily;
-  const simRecipes = useMemo(() => trial ? flowerRoutes(simFamily, plan.trialRoute) :
-    getFamilyRecipes(simFamily), [simFamily, trial, plan.trialRoute]);
-  const activeRecipes = useMemo(() => {
-    const selected = selectedFlowerRecipes(simRecipes, activeTargets);
-    if (selected.length > 0) return selected;
-    return simRecipes[0] ? [simRecipes[0]] : [];
-  }, [simRecipes, activeTargets]);
-  const activeRecipe = activeRecipes[0];
-  const multiTopology = useMemo(() => getMultiRecipeTopology(activeRecipes), [activeRecipes]);
-  const parentColors = multiTopology.parentColors;
-  const targetColors = multiTopology.targetColors;
-  const priority = useMemo(
-    () => getTargetPriority(simFamily, targetColors, priorityMode, customOrder),
-    [simFamily, targetColors, priorityMode, customOrder],
-  );
-  const moveTarget = (index: number, offset: number) => {
-    const order = [...priority.ordered];
-    const other = index + offset;
-    [order[index], order[other]] = [order[other], order[index]];
-    updatePlan({ customOrder: order });
-  };
-  const isMultiRecipe = activeRecipes.length > 1;
-  const isSelfCross =
-    activeRecipes.length === 1 && activeRecipes[0].parentA === activeRecipes[0].parentB;
-  const familySupportsMultiRecipe = useMemo(
-    () =>
-      isMultiRecipe ||
-      simRecipes.some(
-        (r) => !activeRecipes.some((s) => s.id === r.id) && canToggleMultiRecipe(activeRecipes, r),
-      ),
-    [simRecipes, activeRecipes, isMultiRecipe],
-  );
-
-  const byproductRiskColors = useMemo(
-    () => getMultiRecipeByproductColors(activeRecipes, plan.trialRoute),
-    [activeRecipes, plan.trialRoute],
-  );
-
-  const effectiveRate = useMemo(
-    () => computeEffectiveBreedingRate(baseRatePct / 100, guestWaterCount, npcWaterCount),
-    [baseRatePct, guestWaterCount, npcWaterCount],
-  );
 
   const changeInventory = (next: FlowerInventory, keepLayout = false, nextLedger = reconcileStockNotes(ledger, inventory, next, false)) => {
     if (nextLedger !== ledger) setLedger(nextLedger);
@@ -317,23 +237,6 @@ export function FlowerWorkbenchModal({
   };
   useFlowerScan(open, inventory, next => changeInventory(next, true));
 
-  useEffect(() => {
-    if (!open) {
-      setPlan(prev => ({ ...prev, ...defaultFlowerTrial(activeRecipe?.parentA ?? null) }));
-    }
-  }, [open, activeRecipe]);
-
-  const effectiveQuantityMode: QuantityMode =
-    (spaceMode === 'unbounded' && quantityMode === 'unlimited') ||
-    (isSelfCross && quantityMode === 'auto_split')
-      ? 'fixed_pair'
-      : quantityMode;
-
-  const inputs = useMemo(
-    () => getInventoryLayoutInputs(activeRecipes, available, colorCounts, maxFlowerCount),
-    [activeRecipes, available, colorCounts, maxFlowerCount],
-  );
-  const missingRecipes = effectiveQuantityMode === 'fixed_pair' ? inputs.missing : [];
   const { pending, exceedsStockLimit } = useMemo(
     () => {
       const edited = { ...inputs.editedCounts };
@@ -347,71 +250,12 @@ export function FlowerWorkbenchModal({
     [inventory, simFamily, inputs.editedCounts, ledger],
   );
 
-  const requiredParents = minimumFlowerParents(activeRecipes);
-  const minTotalForAutoSplit = Math.min(maxFlowerCount, Math.max(2, requiredParents));
-  const effTotalCount = Math.max(minTotalForAutoSplit, Math.min(maxFlowerCount, totalCount));
-
-  const setParentColorCount = (color: FlowerColorId, next: number) => {
-    reSolve({ colorCounts: { ...colorCounts, [color]: next } });
-  };
-
   const saveParentCounts = () => {
     if (!pending) return;
     setInventory(pending);
     updatePlan({ colorCounts: {} });
   };
 
-  const commitMaxFlowerCount = (raw: string) => {
-    const parsed = Number.parseInt(raw, 10);
-    const next = Number.isFinite(parsed)
-      ? Math.max(MIN_MAX_FLOWER_COUNT, Math.min(MAX_MAX_FLOWER_COUNT, parsed))
-      : maxFlowerCount;
-    setMaxFlowerCount(next);
-    setMaxCountDraft(String(next));
-    updatePlan({
-      totalCount: Math.max(minTotalForAutoSplit, Math.min(next, totalCount)),
-    });
-  };
-
-  const showingSimulator = open && tab === 'simulator';
-  // 同一份输入快照用于后台计算和结果校验。
-  const solveParams = useMemo<SolveMultiRecipeParams>(() => {
-    const solveRecipes = effectiveQuantityMode === 'fixed_pair' ? inputs.recipes : activeRecipes;
-    return {
-      family: simFamily,
-      recipes: showingSimulator ? solveRecipes : [],
-      targetRanks: priority.ranks,
-      spaceMode,
-      rows: customRows,
-      cols: customCols,
-      obstacles: spaceMode === 'custom' ? customObstacles : undefined,
-      boundaryMode,
-      quantityMode: effectiveQuantityMode,
-      colorCounts: effectiveQuantityMode === 'fixed_pair' ? inputs.colorCounts : {},
-      totalCount: effTotalCount,
-      strictNoByproduct,
-      objective,
-      effectiveRate,
-    };
-  }, [
-    showingSimulator,
-    priority,
-    simFamily,
-    activeRecipes,
-    spaceMode,
-    customRows,
-    customCols,
-    customObstacles,
-    boundaryMode,
-    effectiveQuantityMode,
-    inputs,
-    effTotalCount,
-    strictNoByproduct,
-    objective,
-    effectiveRate,
-  ]);
-
-  const insufficient = effectiveQuantityMode === 'auto_split' && effTotalCount < requiredParents;
   const solver = useFlowerOptimization(solveParams, spaceMode === 'custom' && manualCells !== null, open);
   const {
     layout: solvedLayout, params: displayedParams, computing, optimizing,
@@ -483,23 +327,6 @@ export function FlowerWorkbenchModal({
     [deferredYieldInput],
   );
 
-  const handleResizeCustomGarden = (nextRows: number, nextCols: number) => {
-    const r = Math.max(CUSTOM_GARDEN_MIN_SIZE, Math.min(CUSTOM_GARDEN_MAX_SIZE, nextRows));
-    const c = Math.max(CUSTOM_GARDEN_MIN_SIZE, Math.min(CUSTOM_GARDEN_MAX_SIZE, nextCols));
-    const next = new Array<boolean>(r * c).fill(false);
-    for (let y = 0; y < Math.min(r, customRows); y++) {
-      for (let x = 0; x < Math.min(c, customCols); x++) {
-        next[y * c + x] = customObstacles[y * customCols + x];
-      }
-    }
-    reSolve({ customRows: r, customCols: c, customObstacles: next });
-  };
-
-  const handleEnterCustomFromSolved = () => {
-    const custom = customFlowerPlan(displayRows, displayCols, displayCells);
-    if (custom) updatePlan(custom);
-  };
-
   const applyCustomCellAction = (index: number, isRightClick = false) => {
     setPlan((prev) => {
       if (!canEdit || !canEditFlowerLayout(prev, displayedParams)) return prev;
@@ -527,34 +354,6 @@ export function FlowerWorkbenchModal({
       copy[index] = nextVal;
       return { ...prev, manualCells: copy };
     });
-  };
-
-  // 明确点选某条配方时，以本次选择为准。
-  const chooseRecipe = (recipe: FlowerRecipe, resetQuantity = false) => {
-    setPlan(prev => ({
-      ...switchFlowerFamily(prev, recipe.family),
-      activeTargets: [recipe.result],
-      trialRoute: trialRecipe(recipe.id)?.id,
-      brushColor: recipe.parentA,
-      manualCells: null,
-      ...(resetQuantity && { quantityMode: 'fixed_pair', colorCounts: {} }),
-    }));
-  };
-
-  const handleSelectSimRecipe = (recipe: FlowerRecipe) => {
-    // 路线图中点击产物切到单配方，旁边的加号和勾选按钮负责混种。
-    chooseRecipe(recipe);
-  };
-
-  const handleToggleMultiRecipe = (recipe: FlowerRecipe) => {
-    if (recipe.family !== simFamily || !canToggleMultiRecipe(activeRecipes, recipe)) {
-      chooseRecipe(recipe);
-      return;
-    }
-    const nextTargets = targetColors.includes(recipe.result)
-      ? targetColors.filter(color => color !== recipe.result)
-      : [...targetColors, recipe.result];
-    reSolve({ activeTargets: nextTargets });
   };
 
   const handleSimulateRecipe = (recipe: FlowerRecipe) => {
@@ -763,7 +562,7 @@ export function FlowerWorkbenchModal({
                     {spaceMode === 'unbounded' ? (
                       <button
                         type="button"
-                        onClick={handleEnterCustomFromSolved}
+                        onClick={() => handleEnterCustomFromSolved(displayRows, displayCols, displayCells)}
                         disabled={computing || tooLargeToEdit || insufficient}
                         data-mp-tooltip={tooLargeToEdit ? t('flowerWorkbench.customSizeExceeded', { size: CUSTOM_GARDEN_MAX_SIZE }) : undefined}
                         className="mp-btn mp-btn-sm"
@@ -1658,26 +1457,7 @@ export function FlowerWorkbenchModal({
                 )}
                 <fieldset className="min-w-0 space-y-3" disabled={deferredYieldInput !== yieldInput || computing}><FlowerInsights
                   input={deferredYieldInput} estimate={yieldEstimate} available={available}
-                  restore={g => {
-                    if (!validSnapshot(g)) return false;
-                    const normalized = padSnapshotForManualLayout(g);
-                    if (Math.max(normalized.rows, normalized.cols) > CUSTOM_GARDEN_MAX_SIZE ||
-                      Math.min(normalized.rows, normalized.cols) < CUSTOM_GARDEN_MIN_SIZE) return false;
-                    const candidate = trialRecipe(normalized.trialRoute);
-                    if (normalized.trialRoute && (!candidate || normalized.family !== candidate.family || normalized.targets.length !== 1 ||
-                      normalized.targets[0] !== candidate.result)) return false;
-                    const catalog = candidate ? [candidate] : getFamilyRecipes(normalized.family);
-                    const selected = selectedFlowerRecipes(catalog, normalized.targets);
-                    if (selected.length !== normalized.targets.length || getMultiRecipeTopology(selected).kind === 'disconnected') return false;
-                    setPlan(prev => ({
-                      ...switchFlowerFamily(prev, normalized.family), customRows: normalized.rows, customCols: normalized.cols,
-                      boundaryMode: normalized.boundaryMode, spaceMode: 'custom', customObstacles: normalized.obstacles,
-                      trialRoute: candidate?.id, activeTargets: normalized.targets,
-                      brushColor: selected[0].parentA, customTool: 'plant', colorCounts: {},
-                      manualCells: normalized.cells.map((color, i) => color && !normalized.obstacles[i] ? { family: normalized.family, color } : null),
-                    }));
-                    return true;
-                  }} /></fieldset>
+                  restore={restoreGarden} /></fieldset>
               </div>
 
               {/* 右侧：配方选择 + 数量滑块与求解约束 + 手动画笔 */}
