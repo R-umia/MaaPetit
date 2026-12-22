@@ -16,6 +16,16 @@ export const KING_SQUARE = {
   consumedOnFailure: 0,
 } as const;
 
+/** 同一种作物扣除保留量后能凑齐的阵料套数。串行补阵可复用地块，此处不按面积截断。 */
+export function kingSetsFromStock(stock: { seeds: number; giant: number; alien: number } | undefined) {
+  if (!stock) return 0;
+  return Math.min(
+    Math.floor(stock.seeds / KING_SQUARE.seeds),
+    Math.floor(stock.giant / KING_SQUARE.giant),
+    Math.floor(stock.alien / KING_SQUARE.alien),
+  );
+}
+
 // singleDay 只能直接确认单日作物。其余按本次核对过的种子 ID 记录，
 // 以后新增的多茬作物需核对首熟天数，不能从 stages 或 rounds 推断。
 const twoDaySeeds = new Set([

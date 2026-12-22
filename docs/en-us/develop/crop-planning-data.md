@@ -40,6 +40,8 @@ For each seed ID, enter seed count, mature transplantable Plump and Strange plan
 
 Players have confirmed that success consumes all four plants and failure consumes none. The planner models disjoint 2×2 squares of the same crop. Each needs one Plump plant, one Strange plant and two seeds. With 90 plots, at most 22 squares fit with two plots left. Limited stock can reduce this capacity. Illustrations with overlapping plants do not establish independent attempts.
 
+`kingSetsFromStock` counts complete sets of materials for one crop. `maxKingSquares` also limits concurrent squares by area. With four plots and five sets, a player can start one square and reuse those plots for the remaining four sets after successive Kings.
+
 ### Provisional rates and community calibration
 
 `PROVISIONAL_CROP_RATES` in `cropPlannerRates.ts` sets Plump, Strange and King formation to **10% each** for initial estimates. This common starting value lets the planner run without samples. Game data and community observations have yet to establish the actual rates. Each event has a different denominator, so adding the rates would be misleading.

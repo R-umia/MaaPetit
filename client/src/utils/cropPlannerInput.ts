@@ -1,6 +1,6 @@
 import { petitServerDayKey } from '@/stores/accountStateStore';
 import type { GameServer } from '@/types/config';
-import { getPlannerCrop, KING_SQUARE, MAX_CROP_PLOTS } from './cropPlannerData';
+import { getPlannerCrop, KING_SQUARE, kingSetsFromStock, MAX_CROP_PLOTS } from './cropPlannerData';
 import {
   checkCropTarget, checkPityCount, rateProbability, resolveCropRates,
   type CropRates, type CropRatesBySeed, type CropTarget,
@@ -85,13 +85,7 @@ export function createCropPlanSnapshot(input: CropPlanInput, server: GameServer,
     const seedId = checkedSeed(key);
     const usable = availableStock(item);
     available[seedId] = usable;
-    if (pending.has(seedId)) {
-      squares += Math.min(
-        Math.floor(usable.seeds / KING_SQUARE.seeds),
-        Math.floor(usable.giant / KING_SQUARE.giant),
-        Math.floor(usable.alien / KING_SQUARE.alien),
-      );
-    }
+    if (pending.has(seedId)) squares += kingSetsFromStock(usable);
   }
 
   return {

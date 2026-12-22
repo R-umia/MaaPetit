@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { kingSetsFromStock } from '@/utils/cropPlannerData';
 import { createCropPlanSnapshot, type CropPlanInput, type CropStock } from '@/utils/cropPlannerInput';
 import {
   cropAttemptChance, poolCropObservations, PROVISIONAL_CROP_RATES, rateProbability,
@@ -60,6 +61,10 @@ describe('a single crop planning request', () => {
   });
 
   it('shares space across groups and never borrows an unavailable parent from another crop', () => {
+    const single = snapshot({ plots: 4, stock: { [wheat]: { ...stock, seeds: 11, keepGiant: 25 } } });
+    expect(single.maxKingSquares).toBe(1);
+    expect(kingSetsFromStock(single.available[wheat])).toBe(5);
+    expect(kingSetsFromStock(single.available[tomato])).toBe(0);
     for (let plots = 1; plots <= 90; plots++) {
       expect(snapshot({ plots }).maxKingSquares).toBe(Math.floor(plots / 4));
     }
