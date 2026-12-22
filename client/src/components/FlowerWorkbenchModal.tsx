@@ -631,6 +631,24 @@ export function FlowerWorkbenchModal({
 
   if (!open) return null;
 
+  const detailContent = detail && (
+    <>
+      <FlowerHandbookDetail
+        family={detail.family} color={detail.color}
+        renderHairDye={dye.renderHairDye}
+        owned={owned.has(flowerKey(detail.family, detail.color))}
+        onToggle={() => toggleOwned(detail.family, detail.color)}
+        onFlower={color => setDetail({ family: detail.family, color })}
+        onSimulate={handleSimulateRecipe}
+        onNeighbor={onJumpToNeighbor} onStarsea={onJumpToStarsea}
+      />
+      <HandbookSection title={t('flowerWorkbench.breedingTreeTitle')}>
+        <BreedingTreeView node={buildBreedingTree(detail.family, detail.color)}
+          owned={owned} onSimulateRecipe={handleSimulateRecipe} />
+      </HandbookSection>
+    </>
+  );
+
   const flowerTabs = [
     {
       id: 'recipes',
@@ -745,14 +763,7 @@ export function FlowerWorkbenchModal({
         {tab === 'dye' && <div hidden={!isPage && !!detail}>{dye.panel}</div>}
         {!isPage && detail ? <div key={flowerKey(detail.family, detail.color)} className="space-y-4">
           <HandbookBack onBack={() => setDetail(null)} />
-          <FlowerHandbookDetail family={detail.family} color={detail.color}
-            renderHairDye={dye.renderHairDye}
-            owned={owned.has(flowerKey(detail.family, detail.color))} onToggle={() => toggleOwned(detail.family, detail.color)}
-            onFlower={color => setDetail({ family: detail.family, color })} onSimulate={handleSimulateRecipe}
-            onNeighbor={onJumpToNeighbor} onStarsea={onJumpToStarsea} />
-          <HandbookSection title={t('flowerWorkbench.breedingTreeTitle')}>
-            <BreedingTreeView node={buildBreedingTree(detail.family, detail.color)} owned={owned} onSimulateRecipe={handleSimulateRecipe} />
-          </HandbookSection>
+          {detailContent}
         </div> : <>
 
           {tab === 'recipes' && (
@@ -2270,24 +2281,7 @@ export function FlowerWorkbenchModal({
           closeLabel={t('common.close')}
           bodyClassName="space-y-4"
         >
-          <FlowerHandbookDetail
-            renderHairDye={dye.renderHairDye}
-            family={detail.family}
-            color={detail.color}
-            owned={owned.has(flowerKey(detail.family, detail.color))}
-            onToggle={() => toggleOwned(detail.family, detail.color)}
-            onFlower={color => setDetail({ family: detail.family, color })}
-            onSimulate={handleSimulateRecipe}
-            onNeighbor={onJumpToNeighbor}
-            onStarsea={onJumpToStarsea}
-          />
-          <HandbookSection title={t('flowerWorkbench.breedingTreeTitle')}>
-            <BreedingTreeView
-              node={buildBreedingTree(detail.family, detail.color)}
-              owned={owned}
-              onSimulateRecipe={handleSimulateRecipe}
-            />
-          </HandbookSection>
+          {detailContent}
         </DialogFrame>
       )}
     </>
