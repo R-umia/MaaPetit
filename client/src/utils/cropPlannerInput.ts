@@ -1,9 +1,9 @@
 import { petitServerDayKey } from '@/stores/accountStateStore';
 import type { GameServer } from '@/types/config';
 import { getPlannerCrop, KING_SQUARE, MAX_CROP_PLOTS } from './cropPlannerData';
-import { PLANTING_LEVELS } from './cropPlantingData';
 import {
-  checkCropTarget, checkPityCount, rateProbability, type CropRatesBySeed, type CropTarget,
+  checkCropTarget, checkPityCount, rateProbability, resolveCropRates,
+  type CropRates, type CropRatesBySeed, type CropTarget,
 } from './cropPlannerRates';
 
 export type CropGoal = CropTarget & {
@@ -23,7 +23,7 @@ export interface CropPlanInput {
   plots: number;
   goals: readonly CropGoal[];
   stock: Readonly<Partial<Record<number, CropStock>>>;
-  plantingLevel: number | null; // 工作台显示等级。解锁发生在升级前还是升级后仍待核实。
+  // 只带入工作台手填的连续普通果王数。种植等级和解锁提示留在界面层。
   pity: number | null;
   rates?: CropRatesBySeed;
 }
@@ -51,11 +51,8 @@ function availableStock(item: CropStock) {
  * 没有填入的种子或植株不参与分配。这里不读写本地进度或旧计划。
  */
 export function createCropPlanSnapshot(input: CropPlanInput, server: GameServer, now: number) {
-  const { plots, goals, stock, plantingLevel, pity, rates = {} } = input;
+  const { plots, goals, stock, pity, rates = {} } = input;
   if (!Number.isInteger(plots) || plots < 1 || plots > MAX_CROP_PLOTS) throw new RangeError('Invalid plot count');
-  if (plantingLevel !== null && !PLANTING_LEVELS.some(row => row.level === plantingLevel)) {
-    throw new RangeError('Invalid workbench planting level');
-  }
   if (!goals.length) throw new RangeError('Missing crop goals');
   checkPityCount(pity);
   for (const [key, row] of Object.entries(rates)) {
@@ -64,11 +61,14 @@ export function createCropPlanSnapshot(input: CropPlanInput, server: GameServer,
     for (const rate of [row.giant, row.alien, row.king]) rateProbability(rate ?? null);
   }
 
+  // 计算时固定每个目标的出率及来源。非目标作物的记录不进入本次试算。
+  const effectiveRates: Partial<Record<number, CropRates>> = {};
   const pending = new Set<number>();
   const targets = goals.map(goal => {
     checkCropTarget(goal);
     checkCount(goal.count, 1);
     checkCount(goal.owned);
+    effectiveRates[goal.seedId] ??= resolveCropRates(rates[goal.seedId]);
     const missing = Math.max(0, goal.count - goal.owned);
     if (missing && goal.kind !== 'giant' && goal.kind !== 'alien') pending.add(goal.seedId);
     return { ...goal, missing };
@@ -91,8 +91,8 @@ export function createCropPlanSnapshot(input: CropPlanInput, server: GameServer,
   }
 
   return {
-    gameDay: petitServerDayKey(now, server), plots, goals: targets, available, plantingLevel, pity,
-    rates: structuredClone(rates),
+    gameDay: petitServerDayKey(now, server), plots, goals: targets, available, pity,
+    rates: effectiveRates,
     // 仅表示本轮按现有库存可摆出的独占方阵上限，不保证成王，也不代表推荐数量。
     maxKingSquares: Math.min(squares, Math.floor(plots / KING_SQUARE.plots)),
   };

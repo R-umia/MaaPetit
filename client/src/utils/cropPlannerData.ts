@@ -14,7 +14,6 @@ export const KING_SQUARE = {
   alien: 1,
   consumedOnSuccess: 4,
   consumedOnFailure: 0,
-  retryDays: null, // 尚未确认失败后哪次日切可以再次判定
 } as const;
 
 // singleDay 只能直接确认单日作物。其余按本次核对过的种子 ID 记录，
@@ -34,33 +33,38 @@ export function getPlannerCrop(seedId: number) {
   if (!crop.singleDay && !twoDaySeeds.has(seedId)) {
     throw new RangeError(`Unknown first harvest interval for seed: ${seedId}`);
   }
+  const firstHarvestDays = crop.singleDay ? 1 : 2;
   return {
     crop,
     // 使用图鉴稳定的形态键。果实 ID 和 maxFruits 均不表示可移栽亲株数量。
     fruitIds: entry.fruits,
-    firstHarvestDays: crop.singleDay ? 1 : 2,
-    regrowthDays: null, // 目前没有独立的复熟间隔数据
+    firstHarvestDays,
+    regrowthDays: crop.rounds > 1 ? firstHarvestDays : null,
+    kingRetryDays: firstHarvestDays,
   } as const;
 }
 
-/**
- * 首茬传播种日，后续每茬传实际采摘日。调用方用 petitServerDayKey(ms, server)
- * 取得日切后的日期键，计算线程无须访问账号或客户端时钟。
- */
-export function cropHarvestDay(
-  seedId: number, startGameDay: string, round = 1, assumedRegrowthDays?: number,
-): string | null {
-  const profile = getPlannerCrop(seedId);
-  if (!Number.isInteger(round) || round < 1 || round > profile.crop.rounds) {
-    throw new RangeError('Invalid harvest round');
-  }
+// 调用方用 petitServerDayKey(ms, server) 按服务器 06:00 日切取得起始游戏日。
+function nextMaturityDay(startGameDay: string, days: number): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startGameDay) || shiftDay(startGameDay, 0) !== startGameDay) {
     throw new RangeError('Invalid game day');
   }
-  const days = round === 1 ? profile.firstHarvestDays : profile.regrowthDays ?? assumedRegrowthDays;
-  if (days === undefined) return null;
-  if (!Number.isSafeInteger(days) || days < 1) throw new RangeError('Invalid harvest interval');
   const harvest = shiftDay(startGameDay, days);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(harvest)) throw new RangeError('Harvest date out of range');
   return harvest;
+}
+
+/** 首茬从播种日计，后续每茬从上次实际采摘日重新计一个生长周期。 */
+export function cropHarvestDay(seedId: number, startGameDay: string, round = 1): string {
+  const profile = getPlannerCrop(seedId);
+  const days = round === 1 ? profile.firstHarvestDays : profile.regrowthDays;
+  if (!Number.isInteger(round) || round < 1 || round > profile.crop.rounds || days === null) {
+    throw new RangeError('Invalid harvest round');
+  }
+  return nextMaturityDay(startGameDay, days);
+}
+
+/** 任意一茬成王失败都保留四格作物，等同种作物下个生长周期成熟时再判定。 */
+export function cropKingRetryDay(seedId: number, failedGameDay: string): string {
+  return nextMaturityDay(failedGameDay, getPlannerCrop(seedId).kingRetryDays);
 }

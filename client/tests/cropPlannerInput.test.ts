@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createCropPlanSnapshot, type CropPlanInput, type CropStock } from '@/utils/cropPlannerInput';
 import {
-  cropAttemptChance, rateProbability, UNKNOWN_CROP_RATES, type CropRate, type CropTarget,
+  cropAttemptChance, poolCropObservations, PROVISIONAL_CROP_RATES, rateProbability,
+  UNKNOWN_CROP_RATES, type CropRate, type CropTarget,
 } from '@/utils/cropPlannerRates';
 
 const wheat = 30212;
@@ -12,7 +13,7 @@ const stock: CropStock = { seeds: 100, giant: 30, alien: 30, keepGiant: 0, keepA
 const reset = Date.parse('2026-12-31T22:00:00Z');
 function snapshot(patch: Partial<CropPlanInput> = {}) {
   return createCropPlanSnapshot({
-    plots: 90, goals: [goal], stock: { [wheat]: stock }, plantingLevel: null, pity: null, ...patch,
+    plots: 90, goals: [goal], stock: { [wheat]: stock }, pity: null, ...patch,
   }, 'cn', reset);
 }
 
@@ -32,11 +33,11 @@ describe('a single crop planning request', () => {
     expect(result.rates[wheat]?.king).toEqual(rate);
     expect(structuredClone(result)).toEqual(result);
     const sameInstant = createCropPlanSnapshot({
-      plots: 4, goals: [goal], stock: {}, plantingLevel: 6, pity: 0,
+      plots: 4, goals: [goal], stock: {}, pity: 0,
     }, 'us', reset);
     expect(sameInstant.gameDay).toBe('2026-12-31');
     expect(sameInstant.maxKingSquares).toBe(0);
-    expect(sameInstant.rates).toEqual({});
+    expect(sameInstant.rates).toEqual({ [wheat]: PROVISIONAL_CROP_RATES });
   });
 
   it('shares space across groups and never borrows an unavailable parent from another crop', () => {
@@ -56,8 +57,32 @@ describe('a single crop planning request', () => {
     expect(snapshot({ plots: 8, goals, stock: bag }).maxKingSquares).toBe(2);
   });
 
-  it('keeps workbench level separate from unverified unlock conditions and ignores completed goals', () => {
-    expect(snapshot({ plantingLevel: 12, goals: [variant] }).maxKingSquares).toBe(22);
+  it('isolates samples reused across crops and events in a snapshot', () => {
+    const sample = { source: 'observation', successes: 1, attempts: 5 } as const;
+    const input = { giant: sample, king: sample };
+    const { rates } = snapshot({
+      goals: [goal, { ...goal, seedId: tomato }], rates: { [wheat]: input, [tomato]: input },
+    });
+    const king = rates[wheat]?.king;
+    if (king?.source !== 'observation') throw new Error('Missing observation');
+    king.successes = 3;
+    expect(rates[tomato]?.king).toEqual({ source: 'observation', successes: 1, attempts: 5 });
+    expect(rates[wheat]?.giant).toEqual(sample);
+    expect(sample.successes).toBe(1);
+  });
+
+  it('leaves unlock levels to the UI and never filters a target by level', () => {
+    const workbench = { plantingLevel: 1, goals: [variant], pity: 4 };
+    const higher = { ...workbench, plantingLevel: 12 };
+    const result = snapshot(workbench);
+    expect(result).toEqual(snapshot(higher));
+    expect(result).toEqual(snapshot({ goals: [variant], pity: 4 }));
+    expect(result).not.toHaveProperty('plantingLevel');
+    expect(result.maxKingSquares).toBe(22);
+    expect(result.goals[0].missing).toBe(1);
+  });
+
+  it('ignores completed goals when computing the capacity for King attempts', () => {
     const result = snapshot({ goals: [{ ...goal, owned: 3 }, { ...goal, kind: 'alien' }] });
     expect(result.goals.map(g => g.missing)).toEqual([0, 1]);
     expect(result.maxKingSquares).toBe(0);
@@ -68,7 +93,7 @@ describe('a single crop planning request', () => {
     expect(() => snapshot({ goals: [malformed] })).toThrow(RangeError);
     expect(() => cropAttemptChance(malformed, {}, 0)).toThrow(RangeError);
     for (const patch of [
-      { plots: 0 }, { plots: 91 }, { plots: 3.5 }, { pity: 5 }, { pity: -1 }, { plantingLevel: 13 },
+      { plots: 0 }, { plots: 91 }, { plots: 3.5 }, { pity: 5 }, { pity: -1 },
       { goals: [] }, { goals: [{ ...variant, seedId: tomato }] }, { goals: [{ ...goal, owned: -1 }] },
       { goals: [{ ...goal, count: 1.5 }] }, { stock: { 123: stock } },
       { stock: { [wheat]: { ...stock, keepAlien: 31 } } }, { stock: { [wheat]: { ...stock, seeds: -1 } } },
@@ -78,26 +103,57 @@ describe('a single crop planning request', () => {
 });
 
 describe('per-attempt crop rates', () => {
-  it('never replaces unknown rates with zero or a sample percentage', () => {
+  it('uses provisional rates for omitted inputs and keeps the source visible', () => {
+    const { rates } = snapshot({ goals: [variant, { ...goal, seedId: tomato }] });
+    expect(rates[wheat]).toEqual(PROVISIONAL_CROP_RATES);
+    expect(rates[tomato]).toEqual(PROVISIONAL_CROP_RATES);
+    expect(rates[wheat]).not.toBe(PROVISIONAL_CROP_RATES);
+    expect(rates[wheat]?.king).not.toBe(rates[tomato]?.king);
+    for (const kind of ['giant', 'alien', 'king'] as const) {
+      for (const data of [{}, rates]) {
+        const result = cropAttemptChance({ seedId: wheat, kind }, data, 0);
+        expect(result).toMatchObject({ probability: 0.1, source: 'assumption' });
+      }
+    }
+    expect(cropAttemptChance(variant, rates, 0).probability).toBeCloseTo(0.003);
+    expect(cropAttemptChance(variant, rates, 4).probability).toBeCloseTo(0.03);
+  });
+
+  it('preserves explicit unknowns and zeros instead of replacing them with the provisional rates', () => {
+    const { rates } = snapshot({ rates: { [wheat]: UNKNOWN_CROP_RATES } });
     for (const kind of ['giant', 'alien', 'king', 'radiant'] as const) {
-      const result = cropAttemptChance({ seedId: wheat, kind }, {}, 4);
+      const result = cropAttemptChance({ seedId: wheat, kind }, rates, 4);
       expect(result.probability).toBeNull();
       expect(result.source).toBe('unknown');
     }
-    const unknown = cropAttemptChance(variant, {}, 4);
+    const unknown = cropAttemptChance(variant, rates, 4);
     expect(unknown.conditionalOnKing).toBeCloseTo(0.3);
     expect(unknown.probability).toBeNull();
     const zero = { ...UNKNOWN_CROP_RATES, king: { source: 'assumption', percent: 0 } } as const;
     expect(cropAttemptChance(variant, { [wheat]: zero }, null).probability).toBe(0);
   });
 
-  it('leaves unmeasured events unknown when only one rate is available', () => {
-    const { rates } = snapshot({ rates: {
-      [wheat]: { giant: { source: 'observation', successes: 2, attempts: 25 } },
-    } });
-    expect(cropAttemptChance({ ...goal, kind: 'giant' }, rates, 0).probability).toBe(0.08);
-    expect(cropAttemptChance({ ...goal, kind: 'alien' }, rates, 0).probability).toBeNull();
-    expect(cropAttemptChance(goal, rates, 0).probability).toBeNull();
+  it('pools raw counts instead of averaging percentages and only calibrates the chosen event and crop', () => {
+    const giant = poolCropObservations([
+      { source: 'observation', successes: 1, attempts: 5 },
+      { source: 'observation', successes: 1, attempts: 20 },
+    ]);
+    expect(giant).toEqual({ source: 'observation', successes: 2, attempts: 25 });
+    const { rates } = snapshot({
+      goals: [goal, { ...goal, seedId: tomato }],
+      rates: { [wheat]: {
+        giant, alien: { source: 'observation', successes: 0, attempts: 12 }, king: poolCropObservations([]),
+      } },
+    });
+    expect(cropAttemptChance({ ...goal, kind: 'giant' }, rates, 0))
+      .toMatchObject({ probability: 0.08, source: 'observation' });
+    expect(cropAttemptChance({ ...goal, kind: 'alien' }, rates, 0))
+      .toMatchObject({ probability: 0, source: 'observation' });
+    expect(cropAttemptChance(goal, rates, 0)).toMatchObject({ probability: 0.1, source: 'assumption' });
+    expect(rates[tomato]).toEqual(PROVISIONAL_CROP_RATES);
+    expect(poolCropObservations([])).toBeUndefined();
+    expect(() => poolCropObservations([{ source: 'observation', successes: 1, attempts: 0 }]))
+      .toThrow(RangeError);
   });
 
   it('composes the square, pity and variant terms once and keeps their source', () => {
@@ -107,7 +163,7 @@ describe('per-attempt crop rates', () => {
       king: { source: 'assumption', percent: 20 },
     } } as const;
     const chance = (target: CropTarget, pity: number | null = 0) => cropAttemptChance(target, rates, pity);
-    expect(chance({ seedId: tomato, kind: 'giant' })).toMatchObject({ probability: null, source: 'unknown' });
+    expect(chance({ seedId: tomato, kind: 'giant' })).toMatchObject({ probability: 0.1, source: 'assumption' });
     expect(chance({ ...goal, kind: 'giant' })).toMatchObject({ probability: 0.15, source: 'observation' });
     expect(chance({ ...goal, kind: 'alien' }).probability).toBe(0.005);
     expect(chance(goal, null).probability).toBe(0.2);
