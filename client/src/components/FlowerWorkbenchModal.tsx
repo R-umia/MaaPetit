@@ -1,8 +1,7 @@
 import { FlowerInsights } from './FlowerInsights';
 import { FlowerStock, RouteDetails, useFlowerCopy } from './FlowerStock';
 import {
-  reconcileStockNotes, availableStock, padSnapshotForManualLayout, LEDGER_KEY, loadLedger, requirements,
-  validSnapshot,
+  reconcileStockNotes, availableStock, padSnapshotForManualLayout, requirements, validSnapshot,
 } from '@/utils/flowerJournal';
 import { Slider } from '@/components/ui/Slider';
 import { PageFrame, PageHeader, PageHeaderTabs } from '@/components/ui/PageFrame';
@@ -22,8 +21,8 @@ import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { getFlowerDetails, isShopFlower, withShopFlowers } from '@/utils/handbookFlowers';
 import { getColorName, getFamilyName, getFlowerDisplayName } from '@/utils/flowerLabels';
 import {
-  FLOWER_INVENTORY_KEY, KNOWN_FLOWER_KEYS, MAX_FLOWER_STOCK, getInventoryLayoutInputs, getParentStockUpdate,
-  readInventory, syncParentDraft, updateFlowerStock, type FlowerInventory,
+  KNOWN_FLOWER_KEYS, MAX_FLOWER_STOCK, getInventoryLayoutInputs, getParentStockUpdate, syncParentDraft,
+  updateFlowerStock, type FlowerInventory,
 } from '@/utils/flowerBoard';
 import {
   CUSTOM_GARDEN_MAX_SIZE, CUSTOM_GARDEN_MIN_SIZE, FLOWER_PLAN_KEY, MAX_MAX_FLOWER_COUNT, canEditFlowerLayout,
@@ -47,16 +46,15 @@ import {
 import {
   COLOR_SWATCHES, FLOWER_FAMILIES, buildBreedingTree, canToggleMultiRecipe, computeEffectiveBreedingRate,
   estimateYieldDistribution, evaluateGarden, flowerKey, flowerRoutes, trialRecipe, TRIAL_RECIPES,
-  getAllBaseFlowerKeys, getFamilyColorTiers, getFamilyRecipes, getFlowerIconName,
-  getMultiRecipeByproductColors, getMultiRecipeTopology, getWaterBonusPct, minimumFlowerParents,
-  type FlowerColorId, type FlowerFamilyId, type FlowerPlantCell, type FlowerRecipe, type QuantityMode,
-  type SolveMultiRecipeParams,
+  getFamilyColorTiers, getFamilyRecipes, getFlowerIconName, getMultiRecipeByproductColors,
+  getMultiRecipeTopology, getWaterBonusPct, minimumFlowerParents, type FlowerColorId, type FlowerFamilyId,
+  type FlowerPlantCell, type FlowerRecipe, type QuantityMode, type SolveMultiRecipeParams,
 } from '@/utils/flowerHybrid';
 import { FlowerCatalog, totalCatalogColors, useCatalogFilters } from './flowerWorkbench/FlowerCatalog';
 import { BreedingTreeView } from './flowerWorkbench/RecipeItems';
+import { useFlowerInventory } from './flowerWorkbench/useFlowerInventory';
 import './flowerGarden.css';
 
-const OWNED_STORAGE_KEY = 'maapetit-flower-owned-v1';
 const MAX_COUNT_STORAGE_KEY = 'maapetit-flower-max-count-v1';
 const DEFAULT_MAX_FLOWER_COUNT = MAX_FLOWER_STOCK;
 const MIN_MAX_FLOWER_COUNT = 4;
@@ -160,26 +158,6 @@ function QuantityNumberInput({
   );
 }
 
-function loadOwnedSet(): Set<string> {
-  try {
-    const raw = localStorage.getItem(OWNED_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return new Set(
-          parsed
-            .filter((item): item is string => typeof item === 'string')
-            .map((item) => (item === 'daisy:champagne' ? 'daisy:pastel_pink' : item))
-            .filter((item) => KNOWN_FLOWER_KEYS.has(item)),
-        );
-      }
-    }
-  } catch {
-    // 忽略损坏的本地存储
-  }
-  return new Set(getAllBaseFlowerKeys());
-}
-
 function qualityTone(quality: string) {
   if (quality === 'gold' || quality === 'purple') return quality;
   return quality === 'blue' ? 'accent' : 'neutral';
@@ -241,14 +219,10 @@ export function FlowerWorkbenchModal({
     onEscape: detail ? () => setDetail(null) : navigationBack ?? onClose,
   });
 
-  // 收集进度（本地持久化）
-  const [owned, setOwned] = useState<Set<string>>(() => loadOwnedSet());
-
-  const [inventory, setInventory] = useState(readInventory);
-  const [ledger, setLedger] = useState(loadLedger);
-  const ledgerFailed = useSaveWorkbenchProgress(LEDGER_KEY, ledger, open, undefined, { load: loadLedger, apply: setLedger });
-  // 格连商店能买的花要多少有多少：手头数量不计，凡是问「够不够」的地方都当无限
-  const available = useMemo(() => withShopFlowers(availableStock(inventory, ledger)), [inventory, ledger]);
+  const {
+    owned, setOwned, toggleOwned, setFamilyOwnedAll, inventory, setInventory, ledger, setLedger, available,
+    saveFailed, inventorySaveFailed, ledgerFailed,
+  } = useFlowerInventory(open);
   const [gardenView, setGardenView] = useState<'flowers' | 'text' | 'heat'>('flowers');
   const [diagnose, setDiagnose] = useState(false);
   const [inspected, inspect] = useState<number | null>(null);
@@ -270,14 +244,6 @@ export function FlowerWorkbenchModal({
   }, []);
   const [isPainting, setIsPainting] = useState(false);
 
-  const saveFailed = useSaveWorkbenchProgress(OWNED_STORAGE_KEY, owned, open, undefined, {
-    load: loadOwnedSet,
-    apply: setOwned,
-  });
-  const inventorySaveFailed = useSaveWorkbenchProgress(FLOWER_INVENTORY_KEY, inventory, open, undefined, {
-    load: readInventory,
-    apply: setInventory,
-  });
   // 只在选中目标、优先级或地形等设置发生变化时写盘，跳过临时试算。
   const settings = JSON.stringify({ plan: flowerPlanSettings(plan), showSimulator: tab === 'simulator' });
   const planSaveFailed = useSaveWorkbenchProgress(FLOWER_PLAN_KEY, settings, open, String);
@@ -596,16 +562,6 @@ export function FlowerWorkbenchModal({
     openTab('simulator');
   };
 
-  const toggleOwned = (family: FlowerFamilyId, color: FlowerColorId) => {
-    const key = flowerKey(family, color);
-    setOwned((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
   /** 卡片上改手头数量；填了大于 0 的数，这朵花一定收集过 */
   const setStock = (family: FlowerFamilyId, color: FlowerColorId, count: number) => {
     const next = updateFlowerStock(inventory, family, color, count);
@@ -614,19 +570,6 @@ export function FlowerWorkbenchModal({
       const key = flowerKey(family, color);
       setOwned((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
     }
-  };
-
-  const setFamilyOwnedAll = (family: FlowerFamilyId, selectAll: boolean) => {
-    const tiers = getFamilyColorTiers(family);
-    setOwned((prev) => {
-      const next = new Set(prev);
-      for (const tier of tiers) {
-        const key = flowerKey(family, tier.color);
-        if (selectAll || tier.generation === 0) next.add(key);
-        else next.delete(key);
-      }
-      return next;
-    });
   };
 
   if (!open) return null;
