@@ -30,7 +30,9 @@ Players confirmed that every harvest and King retry takes one growth cycle of th
 
 ### Snapshot and plots
 
-`cropPlannerInput.ts` captures one calculation. All groups share a total of 1–90 available plots. Goals can specify Plump, Strange, any King, any Radiant King or a specific Radiant variant. Any King includes Radiant variants. Subtract harvests already credited to each goal from the requested count, down to zero. Each harvest may be credited only once.
+`cropPlannerInput.ts` captures one calculation. All groups share a total of 1–90 available plots. Goals can specify Plump, Strange, any King, any Radiant King or a specific Radiant variant. Any King includes Radiant variants. Subtract harvests already credited to each goal from the requested count, down to zero.
+
+The caller allocates each existing harvest to a single goal before setting `owned`. For example, a player needs one King of any kind and one specific variant. Crediting their only matching fruit to the variant leaves the first goal one short. The snapshot stores counts, so it cannot detect duplicate credits. Only calculation fields from goals and rates pass to the worker.
 
 Planting level and unlocks from `PLANTING_LEVELS` are for display only. The snapshot omits levels. They have no effect on goals, rates, plots or duration.
 
@@ -48,7 +50,7 @@ Players have confirmed that success consumes all four plants and failure consume
 | Strange (`alien`) | Plants reaching maturity next to another crop | Plants that became Strange |
 | King (`king`) | Actual checks of eligible squares | Kings formed, including Radiant variants |
 
-Override each rate by seed ID and event. The snapshot records the rate and its source for each target crop.
+Override each rate by seed ID and event. The snapshot saves rates and sources only for target crops. In mixed plantings, a companion crop can provide adjacency without a yield estimate. Include that crop as a target to count its harvest.
 
 - An omitted rate or an empty sample keeps the provisional estimate. An `assumption` supplies a percentage. An explicit `null` marks the rate as unknown and disables the estimate.
 - An `observation` records successes and attempts. For distinct records of the same crop and event under matching conditions, `poolCropObservations` adds successes and attempts separately. For example, 1/5 and 1/20 give 2/25, or 8%. An explicit 0% and a sample with zero successes such as 0/12 both give zero.

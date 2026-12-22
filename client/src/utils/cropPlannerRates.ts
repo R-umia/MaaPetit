@@ -42,9 +42,12 @@ function rateFor(overrides: CropRatesBySeed[number], event: keyof CropRates): Cr
 
 /** 即使输入复用同一组概率，快照中的每种作物、每项出率也可单独校准。 */
 export function resolveCropRates(overrides: CropRatesBySeed[number]): CropRates {
-  const copy = (event: keyof CropRates) => {
+  const copy = (event: keyof CropRates): CropRate => {
     const rate = rateFor(overrides, event);
-    return rate === null ? null : { ...rate };
+    if (rate === null) return null;
+    return rate.source === 'assumption'
+      ? { source: rate.source, percent: rate.percent }
+      : { source: rate.source, successes: rate.successes, attempts: rate.attempts };
   };
   return { giant: copy('giant'), alien: copy('alien'), king: copy('king') };
 }
@@ -79,8 +82,10 @@ export function poolCropObservations(samples: readonly CropObservation[]): CropO
 }
 
 export function checkCropTarget(target: CropTarget) {
+  if (!target || typeof target !== 'object' || !targetKinds.includes(target.kind)) {
+    throw new RangeError('Unknown crop goal');
+  }
   const { crop } = getPlannerCrop(target.seedId);
-  if (!targetKinds.includes(target.kind)) throw new RangeError('Unknown crop goal');
   if (target.kind === 'variant' && !crop.mutants.some(m => m.fruitId === target.fruitId)) {
     throw new RangeError('Variant does not belong to the selected crop');
   }

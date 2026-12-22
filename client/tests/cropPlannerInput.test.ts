@@ -40,6 +40,25 @@ describe('a single crop planning request', () => {
     expect(sameInstant.rates).toEqual({ [wheat]: PROVISIONAL_CROP_RATES });
   });
 
+  it('copies only transferable goal and rate fields from workbench rows', () => {
+    const ui = { onEdit: () => {}, selected: { value: true } };
+    const goals = [{ ...goal, fruitId: variant.fruitId, ...ui }, { ...variant, ...ui }];
+    const giant = { source: 'observation', successes: 2, attempts: 10 } as const;
+    const king = { source: 'assumption', percent: 15 } as const;
+    const row = { giant: { ...giant, ...ui }, king: { ...king, ...ui } };
+    const result = structuredClone(snapshot({ goals, rates: { [wheat]: row } }));
+    expect(result.goals).toStrictEqual([{ ...goal, missing: 1 }, { ...variant, missing: 1 }]);
+    expect(result.rates[wheat]).toStrictEqual({ giant, alien: PROVISIONAL_CROP_RATES.alien, king });
+  });
+
+  it('rejects sparse or malformed goals even when one entry is valid', () => {
+    const sparse = [goal];
+    sparse.length = 2;
+    for (const goals of [sparse, [goal, null], [undefined], {}, null]) {
+      expect(() => snapshot({ goals: goals as CropPlanInput['goals'] })).toThrow(RangeError);
+    }
+  });
+
   it('shares space across groups and never borrows an unavailable parent from another crop', () => {
     for (let plots = 1; plots <= 90; plots++) {
       expect(snapshot({ plots }).maxKingSquares).toBe(Math.floor(plots / 4));

@@ -8,7 +8,7 @@ import {
 
 export type CropGoal = CropTarget & {
   count: number;
-  owned: number; // 玩家已分配给这项目标的收获数，不是图鉴勾选数
+  owned: number; // 调用方须在各目标间互斥分配已有收获，同一份收获只能抵扣一个目标。
 };
 
 export interface CropStock {
@@ -53,7 +53,7 @@ function availableStock(item: CropStock) {
 export function createCropPlanSnapshot(input: CropPlanInput, server: GameServer, now: number) {
   const { plots, goals, stock, pity, rates = {} } = input;
   if (!Number.isInteger(plots) || plots < 1 || plots > MAX_CROP_PLOTS) throw new RangeError('Invalid plot count');
-  if (!goals.length) throw new RangeError('Missing crop goals');
+  if (!Array.isArray(goals) || !goals.length) throw new RangeError('Missing crop goals');
   checkPityCount(pity);
   for (const [key, row] of Object.entries(rates)) {
     checkedSeed(key);
@@ -64,14 +64,18 @@ export function createCropPlanSnapshot(input: CropPlanInput, server: GameServer,
   // 计算时固定每个目标的出率及来源。非目标作物的记录不进入本次试算。
   const effectiveRates: Partial<Record<number, CropRates>> = {};
   const pending = new Set<number>();
-  const targets = goals.map(goal => {
+  // Array.from 会逐项检查空槽。仅保留计算字段，避免把表单回调带进 Worker。
+  const targets = Array.from(goals, (goal: CropGoal): CropGoal & { missing: number } => {
     checkCropTarget(goal);
-    checkCount(goal.count, 1);
-    checkCount(goal.owned);
-    effectiveRates[goal.seedId] ??= resolveCropRates(rates[goal.seedId]);
-    const missing = Math.max(0, goal.count - goal.owned);
-    if (missing && goal.kind !== 'giant' && goal.kind !== 'alien') pending.add(goal.seedId);
-    return { ...goal, missing };
+    const { seedId, kind, count, owned } = goal;
+    checkCount(count, 1);
+    checkCount(owned);
+    effectiveRates[seedId] ??= resolveCropRates(rates[seedId]);
+    const missing = Math.max(0, count - owned);
+    if (missing && kind !== 'giant' && kind !== 'alien') pending.add(seedId);
+    return kind === 'variant'
+      ? { seedId, kind, count, owned, missing, fruitId: goal.fruitId }
+      : { seedId, kind, count, owned, missing };
   });
 
   const available: Partial<Record<number, ReturnType<typeof availableStock>>> = {};
