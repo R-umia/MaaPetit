@@ -139,8 +139,8 @@ describe('per-attempt crop rates', () => {
         expect(result).toMatchObject({ probability: 0.1, source: 'assumption' });
       }
     }
-    expect(cropAttemptChance(variant, rates, 0).probability).toBeCloseTo(0.003);
-    expect(cropAttemptChance(variant, rates, 4).probability).toBeCloseTo(0.03);
+    expect(cropAttemptChance(variant, rates, 0).probability).toBeCloseTo(0.003, 10);
+    expect(cropAttemptChance(variant, rates, 4).probability).toBeCloseTo(0.03, 10);
   });
 
   it('preserves explicit unknowns and zeros instead of replacing them with the provisional rates', () => {
@@ -151,7 +151,7 @@ describe('per-attempt crop rates', () => {
       expect(result.source).toBe('unknown');
     }
     const unknown = cropAttemptChance(variant, rates, 4);
-    expect(unknown.conditionalOnKing).toBeCloseTo(0.3);
+    expect(unknown.conditionalOnKing).toBeCloseTo(0.3, 10);
     expect(unknown.probability).toBeNull();
     const zero = { ...UNKNOWN_CROP_RATES, king: { source: 'assumption', percent: 0 } } as const;
     expect(cropAttemptChance(variant, { [wheat]: zero }, null).probability).toBe(0);
@@ -192,10 +192,10 @@ describe('per-attempt crop rates', () => {
     expect(chance({ ...goal, kind: 'alien' }).probability).toBe(0.005);
     expect(chance(goal, null).probability).toBe(0.2);
     expect(chance(variant, null).probability).toBeNull();
-    expect(chance({ ...goal, kind: 'radiant' }).probability).toBeCloseTo(0.02);
-    expect(chance(variant).probability).toBeCloseTo(0.006);
-    expect(chance(variant, 4).probability).toBeCloseTo(0.06);
-    expect(cropAttemptChance(variant, rates, 4, { 变异红: 2 }).probability).toBeCloseTo(0.1);
+    expect(chance({ ...goal, kind: 'radiant' }).probability).toBeCloseTo(0.02, 10);
+    expect(chance(variant).probability).toBeCloseTo(0.006, 10);
+    expect(chance(variant, 4).probability).toBeCloseTo(0.06, 10);
+    expect(cropAttemptChance(variant, rates, 4, { 变异红: 2 }).probability).toBeCloseTo(0.1, 10);
     expect(() => chance({ ...variant, seedId: tomato })).toThrow(RangeError);
     for (const count of [-1, 0.5, 9, Infinity, NaN]) {
       expect(() => cropAttemptChance(variant, rates, 4, { 变异红: count })).toThrow(RangeError);

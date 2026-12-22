@@ -25,7 +25,7 @@ The project shares its crop catalog, harvest counts, Radiant weights and pity ru
 | Wheat, rice, chili, garlic, dragon fruit | 1 | 1 | None | 1 |
 | Tomato, passion fruit, melon, potato, pineapple, cabbage, corn, strawberry, cucumber, carrot, eggplant, blueberry | 2 | 3 | 2 | 2 |
 
-Players confirmed that every harvest and King retry takes one growth cycle of the crop. Count the selected server's 06:00 resets.
+Players confirmed that each harvest and King retry takes one growth cycle, measured in 06:00 resets on the selected server. The table and examples assume natural growth without Fast-Grow Fertilizer. Whether it shortens the wait after a failed King check remains unverified.
 
 - `cropHarvestDay` counts from sowing for the first harvest and from the **actual previous picking date** thereafter. Tomatoes sown on March 1 mature on March 3. Picking them on March 4 moves the second harvest to March 6.
 - `cropKingRetryDay` counts from the game day of a failed check. Leave the square in place for another check at the next maturity. After a failure on March 3, wheat retries on March 4 and tomatoes on March 5. Failure consumes no plants and uses no harvest.
@@ -46,7 +46,7 @@ Players have confirmed that success consumes all four plants and failure consume
 
 ### Provisional rates and community calibration
 
-`PROVISIONAL_CROP_RATES` in `cropPlannerRates.ts` sets Plump, Strange and King formation to **10% each** for initial estimates. All three lack sufficient observations, so they share a provisional starting value. Each event has a different denominator, so adding the rates would be misleading. Calibration with community samples may change both the expected time to completion and the recommended plot allocation.
+With limited observations, `PROVISIONAL_CROP_RATES` in `cropPlannerRates.ts` sets Plump, Strange and King formation to **10% each** for initial estimates. These estimates do not quantify the effects of neighbor count, watering or fertilizer. Each event has a different denominator, so adding the rates would be misleading. Calibration with community samples may change both the expected time to completion and the recommended plot allocation.
 
 | Event to calibrate | Denominator | Numerator |
 | --- | --- | --- |
@@ -64,6 +64,8 @@ Record the crop, neighboring plants, watering, fertilizer, date and whether the 
 ### Radiant pity and probability per square
 
 The planner and Radiant tool share the five pity levels in `RADIANT_PITY_TABLE`. Ordinary King streaks of 0, 1, 2, 3 and 4 give Radiant chances of 10%, 20%, 50%, 60% and 100% **given the next successful King formation**. The first tier's 10% applies to a different event from the provisional King formation rate. Failed checks do not increase the streak. The workbench stores a single manual value. Whether different crops share a streak in the game remains unknown.
+
+To include induction bonuses, pass the number of neighboring plants with each color tag explicitly in the `colors` argument to `cropAttemptChance`. Omitting it applies no bonus. A plant can carry multiple tags, so tag counts alone cannot establish whether a layout fits.
 
 Multiply King formation probability by the conditional Radiant probability and the variant's share of the Radiant pool. With the provisional 10% King rate and a 30% share, a streak of 0 gives a 3% chance of that variant given a King and a **0.3%** chance per square. At a streak of 4, the chance per square rises to **3%**. If the King rate is unknown, the conditional figure remains available. If the streak is unknown, the chance of any King is still available.
 

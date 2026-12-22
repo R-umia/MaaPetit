@@ -43,6 +43,7 @@ export function getPlannerCrop(seedId: number) {
   if (!crop.singleDay && !twoDaySeeds.has(seedId)) {
     throw new RangeError(`Unknown first harvest interval for seed: ${seedId}`);
   }
+  // 首熟、复熟和成王重试均按未使用速生促根肥的自然周期计。该肥对失败后重试间隔的影响待核实。
   const firstHarvestDays = crop.singleDay ? 1 : 2;
   return {
     crop,
