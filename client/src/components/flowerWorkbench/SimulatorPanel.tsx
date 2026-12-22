@@ -1,25 +1,25 @@
 import { memo } from 'react';
-import { FlowerPlacementPanel } from '../FlowerPlacementPanel';
-import { handbookSelected } from '../handbook/HandbookUI';
-import { getFlowerDisplayName } from '@/utils/flowerLabels';
-import { CUSTOM_GARDEN_MAX_SIZE, CUSTOM_GARDEN_MIN_SIZE } from '@/utils/flowerPlan';
 import { useTranslation } from 'react-i18next';
-import { uiLanguage } from '@/i18n';
-import { FlowerOptimizationStatus, type useFlowerOptimization } from '../FlowerOptimization';
 import clsx from 'clsx';
-import { SelectDropdown } from '../ui/SelectDropdown';
 import {
   AlertTriangle, Ban, Flower2, Grid3X3, Info, Maximize2, RotateCcw, SlidersHorizontal, Sparkles, Trash2,
   Wand2, X,
 } from 'lucide-react';
+import { uiLanguage } from '@/i18n';
 import {
   COLOR_SWATCHES, flowerKey, trialRecipe, getFlowerIconName, type FlowerPlantCell,
 } from '@/utils/flowerHybrid';
-import type { FlowerPlanModel } from './useFlowerPlan';
-import type { GardenView } from './useGardenView';
+import { getFlowerDisplayName } from '@/utils/flowerLabels';
+import { CUSTOM_GARDEN_MAX_SIZE, CUSTOM_GARDEN_MIN_SIZE } from '@/utils/flowerPlan';
+import { FlowerOptimizationStatus, type useFlowerOptimization } from '../FlowerOptimization';
+import { FlowerPlacementPanel } from '../FlowerPlacementPanel';
+import { handbookSelected } from '../handbook/HandbookUI';
+import { SelectDropdown } from '../ui/SelectDropdown';
 import { GardenCanvas, GardenDiagnostics } from './GardenCanvas';
 import { SimulatorControls, type StockControls } from './SimulatorControls';
 import { YieldPanel } from './YieldPanel';
+import type { FlowerPlanModel } from './useFlowerPlan';
+import type { GardenView } from './useGardenView';
 
 const CUSTOM_GARDEN_SIZE_OPTIONS = Array.from(
   { length: CUSTOM_GARDEN_MAX_SIZE - CUSTOM_GARDEN_MIN_SIZE + 1 },
@@ -154,9 +154,10 @@ export function SimulatorPanel({ model, garden, stock, solver }: SimulatorProps)
   const { t } = useTranslation();
   const { ledger } = stock;
   const {
-    spaceMode, customRows, customCols, customTool, boundaryMode, insufficient, trial, solveParams,
+    plan, insufficient, trial, solveParams,
     updatePlan, reSolve, handleResizeCustomGarden, handleEnterCustomFromSolved, requiredParents,
   } = model;
+  const { spaceMode, customRows, customCols, customTool, boundaryMode, baseRatePct, guestWaterCount, npcWaterCount } = plan;
   const {
     displayRows, displayCols, displayCells, displayObstacles, displayBoundary,
     evaluation, isManualOverride, tooLargeToEdit,
@@ -451,8 +452,8 @@ export function SimulatorPanel({ model, garden, stock, solver }: SimulatorProps)
         <YieldPanel
           rows={displayRows} cols={displayCols} cells={displayCells} obstacles={displayObstacles}
           boundaryMode={displayBoundary} evaluation={evaluation} activeRecipe={model.activeRecipe}
-          targetColors={model.targetColors} baseRatePct={model.baseRatePct}
-          guestWaterCount={model.guestWaterCount} npcWaterCount={model.npcWaterCount}
+          targetColors={model.targetColors} baseRatePct={baseRatePct}
+          guestWaterCount={guestWaterCount} npcWaterCount={npcWaterCount}
           available={stock.available} computing={computing} updatePlan={updatePlan} restore={model.restoreGarden}
         />
       </div>

@@ -1,24 +1,24 @@
-import { FlowerStock, RouteDetails, useFlowerCopy } from '../FlowerStock';
-import { requirements, type Ledger } from '@/utils/flowerJournal';
-import { Slider } from '@/components/ui/Slider';
-import { FlowerBreedingChart } from '../FlowerBreedingChart';
-import { ColorChip } from '../FlowerColorChip';
-import { handbookSelected } from '../handbook/HandbookUI';
-import { getFlowerDetails } from '@/utils/handbookFlowers';
-import { getColorName, getFamilyName } from '@/utils/flowerLabels';
-import { MAX_FLOWER_STOCK, type FlowerInventory } from '@/utils/flowerBoard';
-import { MAX_MAX_FLOWER_COUNT, switchFlowerFamily } from '@/utils/flowerPlan';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FlowerOptimizationSettings, type useFlowerOptimization } from '../FlowerOptimization';
 import clsx from 'clsx';
-import { SelectDropdown } from '../ui/SelectDropdown';
 import {
   AlertTriangle, ArrowDown, ArrowRight, ArrowUp, Eraser, RotateCcw, Save, SlidersHorizontal, Wand2,
 } from 'lucide-react';
+import { Slider } from '@/components/ui/Slider';
+import { MAX_FLOWER_STOCK, type FlowerInventory } from '@/utils/flowerBoard';
 import {
   FLOWER_FAMILIES, flowerRoutes, trialRecipe, TRIAL_RECIPES, type FlowerFamilyId, type GardenEvaluation, type FlowerPlantCell,
 } from '@/utils/flowerHybrid';
+import { requirements, type Ledger } from '@/utils/flowerJournal';
+import { getColorName, getFamilyName } from '@/utils/flowerLabels';
+import { MAX_MAX_FLOWER_COUNT } from '@/utils/flowerPlan';
+import { getFlowerDetails } from '@/utils/handbookFlowers';
+import { FlowerBreedingChart } from '../FlowerBreedingChart';
+import { ColorChip } from '../FlowerColorChip';
+import { FlowerOptimizationSettings, type useFlowerOptimization } from '../FlowerOptimization';
+import { FlowerStock, RouteDetails, useFlowerCopy } from '../FlowerStock';
+import { handbookSelected } from '../handbook/HandbookUI';
+import { SelectDropdown } from '../ui/SelectDropdown';
 import { MIN_MAX_FLOWER_COUNT, type FlowerPlanModel } from './useFlowerPlan';
 
 function QuantityNumberInput({
@@ -116,13 +116,13 @@ export function SimulatorControls({
     inventory, available, ledger, ledgerFailed, pending, exceedsStockLimit, saveParentCounts, editStock, editInventory,
   } = stock;
   const {
-    simFamily, simTiers, activeRecipe, activeRecipes, trial, familySupportsMultiRecipe, isMultiRecipe,
-    multiTopology, parentColors, priorityMode, priority, moveTarget, byproductRiskColors, isSelfCross,
-    spaceMode, customTool, brushColor, objective, strictNoByproduct,
+    plan, simTiers, activeRecipe, activeRecipes, trial, familySupportsMultiRecipe, isMultiRecipe,
+    multiTopology, parentColors, priority, moveTarget, byproductRiskColors, isSelfCross,
     inputs, maxCountDraft, setMaxCountDraft, maxFlowerCount, setMaxFlowerCount, commitMaxFlowerCount,
     effectiveQuantityMode, missingRecipes, minTotalForAutoSplit, effTotalCount, setParentColorCount,
-    chooseRecipe, handleSelectSimRecipe, handleToggleMultiRecipe, updatePlan, reSolve, setPlan,
+    chooseRecipe, selectFamily, handleToggleMultiRecipe, updatePlan, reSolve,
   } = model;
+  const { simFamily, priorityMode, spaceMode, customTool, brushColor, objective, strictNoByproduct } = plan;
   const required = useMemo(() => requirements(displayCells, displayObstacles), [displayCells, displayObstacles]);
 
   return (
@@ -139,7 +139,7 @@ export function SimulatorControls({
           <SelectDropdown
             ariaLabel={t('flowerWorkbench.targetRecipeTitle')}
             value={simFamily}
-            onChange={(val) => setPlan(prev => switchFlowerFamily(prev, val as FlowerFamilyId))}
+            onChange={(val) => selectFamily(val as FlowerFamilyId)}
             align="end"
             minMenuWidth={140}
             className="min-w-[116px]"
@@ -196,7 +196,7 @@ export function SimulatorControls({
         <FlowerBreedingChart
           family={simFamily}
           activeRecipes={activeRecipes}
-          onSelectRecipe={handleSelectSimRecipe}
+          onSelectRecipe={chooseRecipe}
           onToggleMultiRecipe={trial ? undefined : handleToggleMultiRecipe}
         />
 

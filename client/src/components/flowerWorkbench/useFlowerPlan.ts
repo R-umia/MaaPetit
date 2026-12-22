@@ -126,7 +126,9 @@ export function useFlowerPlan(
       ...(resetQuantity && { quantityMode: 'fixed_pair', colorCounts: {} }),
     }));
   }, []);
-  const handleSelectSimRecipe = (recipe: FlowerRecipe) => chooseRecipe(recipe);
+  const selectFamily = (family: FlowerPlan['simFamily']) => {
+    setPlan(prev => switchFlowerFamily(prev, family));
+  };
   const handleToggleMultiRecipe = (recipe: FlowerRecipe) => {
     if (recipe.family !== simFamily || !canToggleMultiRecipe(activeRecipes, recipe)) {
       chooseRecipe(recipe);
@@ -177,11 +179,11 @@ export function useFlowerPlan(
   }, []);
 
   return {
-    ...plan, plan, setPlan, updatePlan, reSolve,
+    plan, setPlan, updatePlan, reSolve,
     maxFlowerCount, setMaxFlowerCount, maxCountDraft, setMaxCountDraft,
     planSaveFailed, maxCountSaveFailed, simTiers, ...selection, priority, inputs, ...layout,
     setParentColorCount, commitMaxFlowerCount, moveTarget,
-    chooseRecipe, handleSelectSimRecipe, handleToggleMultiRecipe,
+    chooseRecipe, selectFamily, handleToggleMultiRecipe,
     handleResizeCustomGarden, handleEnterCustomFromSolved, restoreGarden,
   };
 }

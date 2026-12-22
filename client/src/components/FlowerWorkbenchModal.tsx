@@ -1,35 +1,35 @@
-import { reconcileStockNotes, availableStock } from '@/utils/flowerJournal';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import clsx from 'clsx';
+import { BookOpen, Flower2, Grid3X3, X } from 'lucide-react';
 import { PageFrame, PageHeader, PageHeaderTabs } from '@/components/ui/PageFrame';
-import { useModalFocusTrap } from './ui/Modal';
-import { WorkbenchModalShell } from './ui/WorkbenchModalShell';
-import { DialogFrame } from './ui/DialogFrame';
 import { useFlowerDye } from '@/features/flower-dye';
-import { FlowerHandbookDetail } from './handbook/FlowerHandbookDetail';
-import { useFlowerScan } from './FlowerPlacementPanel';
-import {
-  HandbookBack, HandbookProgressPill, HandbookSection, WorkbenchNavigationBack, handbookSelected,
-} from './handbook/HandbookUI';
-import { isShopFlower, withShopFlowers } from '@/utils/handbookFlowers';
-import { getFlowerDisplayName } from '@/utils/flowerLabels';
 import {
   KNOWN_FLOWER_KEYS, getParentStockUpdate, syncParentDraft, updateFlowerStock, type FlowerInventory,
 } from '@/utils/flowerBoard';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useTranslation } from 'react-i18next';
-import { useFlowerOptimization } from './FlowerOptimization';
-import { AlbumControls } from './handbook/AlbumControls';
-import clsx from 'clsx';
-import { BookOpen, Flower2, Grid3X3, X } from 'lucide-react';
 import {
   buildBreedingTree, flowerKey, type FlowerColorId, type FlowerFamilyId, type FlowerRecipe,
 } from '@/utils/flowerHybrid';
+import { reconcileStockNotes, availableStock } from '@/utils/flowerJournal';
+import { getFlowerDisplayName } from '@/utils/flowerLabels';
+import { isShopFlower, withShopFlowers } from '@/utils/handbookFlowers';
+import { useFlowerOptimization } from './FlowerOptimization';
+import { useFlowerScan } from './FlowerPlacementPanel';
 import { FlowerCatalog, totalCatalogColors, useCatalogFilters } from './flowerWorkbench/FlowerCatalog';
 import { BreedingTreeView } from './flowerWorkbench/RecipeItems';
+import type { StockControls } from './flowerWorkbench/SimulatorControls';
+import { SimulatorPanel } from './flowerWorkbench/SimulatorPanel';
 import { useFlowerInventory } from './flowerWorkbench/useFlowerInventory';
 import { loadInitialFlowerPlan, useFlowerPlan } from './flowerWorkbench/useFlowerPlan';
-import type { StockControls } from './flowerWorkbench/SimulatorControls';
 import { useGardenView } from './flowerWorkbench/useGardenView';
-import { SimulatorPanel } from './flowerWorkbench/SimulatorPanel';
+import { AlbumControls } from './handbook/AlbumControls';
+import { FlowerHandbookDetail } from './handbook/FlowerHandbookDetail';
+import {
+  HandbookBack, HandbookProgressPill, HandbookSection, WorkbenchNavigationBack, handbookSelected,
+} from './handbook/HandbookUI';
+import { DialogFrame } from './ui/DialogFrame';
+import { useModalFocusTrap } from './ui/Modal';
+import { WorkbenchModalShell } from './ui/WorkbenchModalShell';
 
 type WorkbenchTab = 'recipes' | 'simulator' | 'dye';
 type FlowerTarget = { family: FlowerFamilyId; color: FlowerColorId };
@@ -110,10 +110,11 @@ export function FlowerWorkbenchModal({
   } = useFlowerInventory(open);
   const planModel = useFlowerPlan(initial, open, tab === 'simulator', available);
   const {
-    simFamily, parentColors, colorCounts, updatePlan, reSolve, inputs, solveParams, spaceMode,
-    manualCells, chooseRecipe, planSaveFailed, maxCountSaveFailed, plan, setPlan, activeRecipe,
-    targetColors,
+    parentColors, updatePlan, reSolve, inputs, solveParams, chooseRecipe, planSaveFailed,
+    maxCountSaveFailed, plan, setPlan, activeRecipe, targetColors,
   } = planModel;
+  const { simFamily, colorCounts, spaceMode, manualCells } = plan;
+
   const changeInventory = (next: FlowerInventory, keepLayout = false, nextLedger = reconcileStockNotes(ledger, inventory, next, false)) => {
     if (nextLedger !== ledger) setLedger(nextLedger);
     setInventory(next);
