@@ -2,7 +2,6 @@ import { FlowerPlacementPanel } from '../FlowerPlacementPanel';
 import { handbookSelected } from '../handbook/HandbookUI';
 import { getFlowerDisplayName } from '@/utils/flowerLabels';
 import { CUSTOM_GARDEN_MAX_SIZE, CUSTOM_GARDEN_MIN_SIZE } from '@/utils/flowerPlan';
-import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { uiLanguage } from '@/i18n';
 import { FlowerOptimizationStatus, type useFlowerOptimization } from '../FlowerOptimization';
@@ -19,6 +18,7 @@ import type { FlowerPlanModel } from './useFlowerPlan';
 import type { GardenView } from './useGardenView';
 import { GardenCanvas, GardenDiagnostics } from './GardenCanvas';
 import { SimulatorControls, type StockControls } from './SimulatorControls';
+import { YieldPanel } from './YieldPanel';
 
 const CUSTOM_GARDEN_SIZE_OPTIONS = Array.from(
   { length: CUSTOM_GARDEN_MAX_SIZE - CUSTOM_GARDEN_MIN_SIZE + 1 },
@@ -35,10 +35,9 @@ interface SimulatorProps {
   garden: GardenView;
   stock: StockControls;
   solver: ReturnType<typeof useFlowerOptimization>;
-  children: ReactNode;
 }
 
-export function SimulatorPanel({ model, garden, stock, solver, children }: SimulatorProps) {
+export function SimulatorPanel({ model, garden, stock, solver }: SimulatorProps) {
   const { t } = useTranslation();
   const { ledger } = stock;
   const {
@@ -430,8 +429,14 @@ export function SimulatorPanel({ model, garden, stock, solver, children }: Simul
               </span>
             </div>
           )}
-                </div>
-        {children}
+        </div>
+        <YieldPanel
+          rows={displayRows} cols={displayCols} cells={displayCells} obstacles={displayObstacles}
+          boundaryMode={displayBoundary} evaluation={evaluation} activeRecipe={model.activeRecipe}
+          targetColors={model.targetColors} baseRatePct={model.baseRatePct}
+          guestWaterCount={model.guestWaterCount} npcWaterCount={model.npcWaterCount}
+          available={stock.available} computing={computing} updatePlan={updatePlan} restore={model.restoreGarden}
+        />
       </div>
 
       <SimulatorControls
