@@ -101,21 +101,6 @@ export function useFlowerPlan(
     selection, inputs, priority, maxFlowerCount, showingSimulator,
   ]);
 
-  const setParentColorCount = (color: FlowerColorId, next: number) => {
-    reSolve({ colorCounts: { ...colorCounts, [color]: next } });
-  };
-  const commitMaxFlowerCount = (raw: string) => {
-    const next = parseMaxFlowerCount(raw, maxFlowerCount);
-    applyStoredMaxFlowerCount(next);
-    updatePlan({ totalCount: Math.max(layout.minTotalForAutoSplit, Math.min(next, totalCount)) });
-  };
-  const moveTarget = (index: number, offset: number) => {
-    const order = [...priority.ordered];
-    const other = index + offset;
-    [order[index], order[other]] = [order[other], order[index]];
-    updatePlan({ customOrder: order });
-  };
-
   const chooseRecipe = useCallback((recipe: FlowerRecipe, resetQuantity = false) => {
     setPlan(prev => ({
       ...switchFlowerFamily(prev, recipe.family),
@@ -126,19 +111,44 @@ export function useFlowerPlan(
       ...(resetQuantity && { quantityMode: 'fixed_pair', colorCounts: {} }),
     }));
   }, []);
-  const selectFamily = (family: FlowerPlan['simFamily']) => {
-    setPlan(prev => switchFlowerFamily(prev, family));
-  };
-  const handleToggleMultiRecipe = (recipe: FlowerRecipe) => {
-    if (recipe.family !== simFamily || !canToggleMultiRecipe(activeRecipes, recipe)) {
-      chooseRecipe(recipe);
-      return;
-    }
-    const nextTargets = targetColors.includes(recipe.result)
-      ? targetColors.filter(color => color !== recipe.result)
-      : [...targetColors, recipe.result];
-    reSolve({ activeTargets: nextTargets });
-  };
+
+  // 右栏只依赖方案和库存投影。进度消息不会改变这些值或对应的编辑动作。
+  const controls = useMemo(() => ({
+    plan, simTiers, ...selection, priority, inputs, ...layout,
+    maxFlowerCount, setMaxFlowerCount, maxCountDraft, setMaxCountDraft,
+    updatePlan, reSolve, chooseRecipe,
+    setParentColorCount(color: FlowerColorId, next: number) {
+      reSolve({ colorCounts: { ...plan.colorCounts, [color]: next } });
+    },
+    commitMaxFlowerCount(raw: string) {
+      const next = parseMaxFlowerCount(raw, maxFlowerCount);
+      applyStoredMaxFlowerCount(next);
+      updatePlan({ totalCount: Math.max(layout.minTotalForAutoSplit, Math.min(next, plan.totalCount)) });
+    },
+    moveTarget(index: number, offset: number) {
+      const order = [...priority.ordered];
+      const other = index + offset;
+      [order[index], order[other]] = [order[other], order[index]];
+      updatePlan({ customOrder: order });
+    },
+    selectFamily(family: FlowerPlan['simFamily']) {
+      setPlan(prev => switchFlowerFamily(prev, family));
+    },
+    handleToggleMultiRecipe(recipe: FlowerRecipe) {
+      if (recipe.family !== plan.simFamily || !canToggleMultiRecipe(selection.activeRecipes, recipe)) {
+        chooseRecipe(recipe);
+        return;
+      }
+      const targets = selection.targetColors;
+      const nextTargets = targets.includes(recipe.result)
+        ? targets.filter(color => color !== recipe.result)
+        : [...targets, recipe.result];
+      reSolve({ activeTargets: nextTargets });
+    },
+  }), [
+    plan, simTiers, selection, priority, inputs, layout, maxFlowerCount, maxCountDraft,
+    updatePlan, reSolve, chooseRecipe, applyStoredMaxFlowerCount,
+  ]);
 
   const handleResizeCustomGarden = (nextRows: number, nextCols: number) => {
     const rows = Math.max(CUSTOM_GARDEN_MIN_SIZE, Math.min(CUSTOM_GARDEN_MAX_SIZE, nextRows));
@@ -179,11 +189,10 @@ export function useFlowerPlan(
   }, []);
 
   return {
-    plan, setPlan, updatePlan, reSolve,
-    maxFlowerCount, setMaxFlowerCount, maxCountDraft, setMaxCountDraft,
-    planSaveFailed, maxCountSaveFailed, simTiers, ...selection, priority, inputs, ...layout,
-    setParentColorCount, commitMaxFlowerCount, moveTarget,
-    chooseRecipe, selectFamily, handleToggleMultiRecipe,
+    plan, setPlan, updatePlan, reSolve, chooseRecipe, controls,
+    planSaveFailed, maxCountSaveFailed, inputs, activeRecipe, targetColors,
+    parentColors: selection.parentColors, trial: selection.trial, requiredParents: selection.requiredParents,
+    insufficient: layout.insufficient, solveParams: layout.solveParams,
     handleResizeCustomGarden, handleEnterCustomFromSolved, restoreGarden,
   };
 }

@@ -7,6 +7,7 @@ import { FLOWER_INVENTORY_KEY } from '@/utils/flowerBoard';
 import { defaultFlowerPlan, FLOWER_PLAN_KEY } from '@/utils/flowerPlan';
 import * as gardenView from '@/utils/flowerGardenView';
 import * as hybrid from '@/utils/flowerHybrid';
+import * as journal from '@/utils/flowerJournal';
 import { getColorName } from '@/utils/flowerLabels';
 import { inspectFlowerLayout } from '@/utils/flowerSolver';
 import { FLOWER_SECONDS_KEY } from '@/utils/flowerTimeBudget';
@@ -227,13 +228,15 @@ it('discards a continuation when strict mode changes and disables the journal du
   expect(journal().matches(':disabled')).toBe(true);
 });
 
-it('updates search rounds without rebuilding grid labels or recomputing the yield distribution', () => {
+it('updates search rounds without rebuilding grid labels, route details or the yield distribution', () => {
   const labels = vi.spyOn(gardenView, 'columnLabel');
+  const needs = vi.spyOn(journal, 'parentNeeds');
   const distribution = vi.spyOn(hybrid, 'estimateYieldDistribution');
   try {
     act(() => button('optimizeLayout')!.click());
     const { id, inputKey, result } = improvedReply();
     labels.mockClear();
+    needs.mockClear();
     distribution.mockClear();
     for (let sequence = 1; sequence <= 20; sequence++) {
       worker.send({ id, inputKey, sequence, kind: 'progress',
@@ -242,6 +245,7 @@ it('updates search rounds without rebuilding grid labels or recomputing the yiel
     expect(dom.document.body.textContent).toContain(i18n.t('flowerWorkbench.deep.rounds', { count: 20 }));
     expect(worker.postMessage).toHaveBeenCalledTimes(2);
     expect(labels).not.toHaveBeenCalled();
+    expect(needs).not.toHaveBeenCalled();
     expect(distribution).not.toHaveBeenCalled();
 
     act(() => button('gardenHeat')!.click());
@@ -249,8 +253,11 @@ it('updates search rounds without rebuilding grid labels or recomputing the yiel
     act(() => button('cancelOptimization')!.click());
     act(() => button('clearGarden')!.click());
     expect(distribution).toHaveBeenCalled();
+    changeNumber('白冰凌花 预留', 1);
+    expect(needs).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ 'winter_adonis:white': 4 }));
   } finally {
     labels.mockRestore();
+    needs.mockRestore();
     distribution.mockRestore();
   }
 });

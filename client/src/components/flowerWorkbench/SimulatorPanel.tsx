@@ -459,7 +459,8 @@ export function SimulatorPanel({ model, garden, stock, solver }: SimulatorProps)
       </div>
 
       <SimulatorControls
-        model={model} solver={solver} stock={stock}
+        model={model.controls} stock={stock} settings={solver.settings}
+        bestSplitByColor={computing ? undefined : solvedLayout.bestSplitByColor}
         evaluation={evaluation} isManualOverride={isManualOverride}
         displayCells={displayCells} displayObstacles={displayObstacles}
       />

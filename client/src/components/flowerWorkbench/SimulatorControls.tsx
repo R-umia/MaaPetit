@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import {
@@ -7,7 +7,8 @@ import {
 import { Slider } from '@/components/ui/Slider';
 import { MAX_FLOWER_STOCK, type FlowerInventory } from '@/utils/flowerBoard';
 import {
-  FLOWER_FAMILIES, flowerRoutes, trialRecipe, TRIAL_RECIPES, type FlowerFamilyId, type GardenEvaluation, type FlowerPlantCell,
+  FLOWER_FAMILIES, flowerRoutes, trialRecipe, TRIAL_RECIPES,
+  type FlowerFamilyId, type GardenEvaluation, type FlowerPlantCell, type SolveMultiRecipeResult,
 } from '@/utils/flowerHybrid';
 import { requirements, type Ledger } from '@/utils/flowerJournal';
 import { getColorName, getFamilyName } from '@/utils/flowerLabels';
@@ -15,7 +16,7 @@ import { MAX_MAX_FLOWER_COUNT } from '@/utils/flowerPlan';
 import { getFlowerDetails } from '@/utils/handbookFlowers';
 import { FlowerBreedingChart } from '../FlowerBreedingChart';
 import { ColorChip } from '../FlowerColorChip';
-import { FlowerOptimizationSettings, type useFlowerOptimization } from '../FlowerOptimization';
+import { FlowerOptimizationSettings } from '../FlowerOptimization';
 import { FlowerStock, RouteDetails, useFlowerCopy } from '../FlowerStock';
 import { handbookSelected } from '../handbook/HandbookUI';
 import { SelectDropdown } from '../ui/SelectDropdown';
@@ -97,21 +98,21 @@ export interface StockControls {
 }
 
 interface ControlsProps {
-  model: FlowerPlanModel;
+  model: FlowerPlanModel['controls'];
   stock: StockControls;
-  solver: ReturnType<typeof useFlowerOptimization>;
+  settings: ComponentProps<typeof FlowerOptimizationSettings>;
+  bestSplitByColor: SolveMultiRecipeResult['bestSplitByColor'];
   evaluation: GardenEvaluation;
   isManualOverride: boolean;
   displayCells: (FlowerPlantCell | null)[];
   displayObstacles: boolean[];
 }
 
-export function SimulatorControls({
-  model, stock, solver, evaluation, isManualOverride, displayCells, displayObstacles,
+export const SimulatorControls = memo(function SimulatorControls({
+  model, stock, settings, bestSplitByColor, evaluation, isManualOverride, displayCells, displayObstacles,
 }: ControlsProps) {
   const { t } = useTranslation();
   const l = useFlowerCopy();
-  const { layout: solvedLayout, computing } = solver;
   const {
     inventory, available, ledger, ledgerFailed, pending, exceedsStockLimit, saveParentCounts, editStock, editInventory,
   } = stock;
@@ -422,19 +423,19 @@ export function SimulatorControls({
                   className="w-full"
                 />
               </div>
-              {!computing && solvedLayout.bestSplitByColor && (
+              {bestSplitByColor && (
                 <div className="rounded-xl border border-accent/35 bg-accent/10 px-3 py-2 text-xs font-semibold text-text-primary">
                   {parentColors.length === 2
                     ? t('flowerWorkbench.recommendedSplit', {
                         nameA: getColorName(activeRecipe.family, parentColors[0]),
-                        countA: solvedLayout.bestSplitByColor[parentColors[0]] ?? 0,
+                        countA: bestSplitByColor[parentColors[0]] ?? 0,
                         nameB: getColorName(activeRecipe.family, parentColors[1]),
-                        countB: solvedLayout.bestSplitByColor[parentColors[1]] ?? 0,
+                        countB: bestSplitByColor[parentColors[1]] ?? 0,
                       })
                     : t('flowerWorkbench.recommendedSplitMulti', {
                         items: parentColors
                           .map((c) => {
-                            const count = solvedLayout.bestSplitByColor?.[c] ?? 0;
+                            const count = bestSplitByColor[c] ?? 0;
                             const unit = t('flowerWorkbench.unitPlantShort');
                             return unit
                               ? `${getColorName(activeRecipe.family, c)} ${count} ${unit}`
@@ -568,7 +569,7 @@ export function SimulatorControls({
               </div>
             </div>
 
-            <FlowerOptimizationSettings solver={solver} />
+            <FlowerOptimizationSettings {...settings} />
 
             {!isSelfCross && (
               <label className="flex items-center gap-2 text-xs font-medium text-text-primary cursor-pointer select-none">
@@ -653,4 +654,4 @@ export function SimulatorControls({
       )}
     </div>
   );
-}
+});
