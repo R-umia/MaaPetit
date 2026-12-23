@@ -189,6 +189,44 @@ function changeNumber(label: string, value: number) {
   act(() => input.input(String(value)));
 }
 
+it('discards a continuation when strict mode changes and disables the journal during each search', () => {
+  const journal = () => dom.document.body.elements('fieldset').find(el => el.elements('textarea').length)!;
+  const quick = worker.last;
+  expect(quick.params.strictNoByproduct).toBe(false);
+  act(() => inputs('minimum')[0].input('1.39'));
+  act(() => button('optimizeLayout')!.click());
+  const reviewed = improvedReply();
+  worker.send(reviewed);
+  expect(journal().matches(':disabled')).toBe(false);
+  act(() => button('deep.resume')!.click());
+  const running = worker;
+  const late = improvedReply();
+  expect(running.last).toMatchObject({ params: { strictNoByproduct: false }, resume: reviewed.result.resume });
+  expect(journal().matches(':disabled')).toBe(true);
+
+  const strict = dom.document.body.elements('label')
+    .find(el => el.textContent.includes(i18n.t('flowerWorkbench.strictNoByproductLabel')))!.elements('input')[0];
+  // The DOM fixture does not toggle checkboxes before dispatching a click.
+  act(() => { Object.assign(strict, { checked: true }); strict.click(); });
+  expect(running.terminate).toHaveBeenCalledOnce();
+  expect(journal().matches(':disabled')).toBe(true);
+  sendQuickLayout();
+  expect(worker.last.params.strictNoByproduct).toBe(true);
+  expect(worker.last.inputKey).not.toBe(quick.inputKey);
+  expect(journal().matches(':disabled')).toBe(false);
+  expect(button('deep.resume')).toBeUndefined();
+
+  act(() => button('optimizeLayout')!.click());
+  expect(worker.last).toMatchObject({
+    mode: 'deep', params: { strictNoByproduct: true }, minimums: { cream: 1.39 }, resume: undefined,
+    baseline: reviewed.result.resume.baseline,
+  });
+  expect(worker.last.inputKey).not.toBe(late.inputKey);
+  running.send(late);
+  expect(button('cancelOptimization')).toBeDefined();
+  expect(journal().matches(':disabled')).toBe(true);
+});
+
 it('updates search rounds without rebuilding grid labels or recomputing the yield distribution', () => {
   const labels = vi.spyOn(gardenView, 'columnLabel');
   const distribution = vi.spyOn(hybrid, 'estimateYieldDistribution');

@@ -5,7 +5,8 @@ import { FlowerPlacementPanel } from '@/components/FlowerPlacementPanel';
 import { FlowerWorkbenchModal } from '@/components/FlowerWorkbenchModal';
 import i18n from '@/i18n';
 import { FLOWER_INVENTORY_KEY } from '@/utils/flowerBoard';
-import { getFlowerIconName } from '@/utils/flowerHybrid';
+import { getFlowerIconName, TRIAL_RECIPES } from '@/utils/flowerHybrid';
+import { JOURNAL_KEY, LEDGER_KEY, type GardenSnapshot, type Observation } from '@/utils/flowerJournal';
 import { getColorName, getFlowerDisplayName } from '@/utils/flowerLabels';
 import { defaultFlowerPlan, FLOWER_PLAN_KEY } from '@/utils/flowerPlan';
 import { makeWorkbenchDom, WorkbenchElement, WorkbenchEvent } from './stubs/workbenchDom';
@@ -79,20 +80,98 @@ it('requires a non-obstacle flower and at most 15 cells per side without blockin
   expect(button('placement.start')!.matches(':disabled')).toBe(true);
 });
 
-it('blocks an unverified route, but allows a solved ordinary route with unsaved parent counts', async () => {
-  // Use the real quick fallback to exercise both routes without a worker.
+const solve = () => act(() => { vi.advanceTimersByTime(75); });
+const cell = (address: string) => dom.document.body.elements('button')
+  .find(el => el.getAttribute('aria-label')?.startsWith(address + ' '))!;
+
+async function openSimulator(values: Map<string, string>) {
+  // Use the real quick fallback without a worker.
   vi.useFakeTimers();
   vi.stubGlobal('Worker', undefined);
+  vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null, setItem: values.set.bind(values) });
+  await act(async () => root.render(createElement(FlowerWorkbenchModal, { open: true, onClose: vi.fn(), variant: 'page' })));
+  solve();
+}
+
+async function openCustomGarden(garden?: GardenSnapshot) {
+  const obstacles = Array(12).fill(false);
+  obstacles[3] = true;
+  const plan = { ...defaultFlowerPlan(), simFamily: 'winter_adonis', activeTargets: ['cream'],
+    spaceMode: 'custom', customRows: 3, customCols: 4, customObstacles: obstacles };
+  const stock = { 'winter_adonis:orange': 5, 'winter_adonis:white': 2 };
+  const ledger = { 'winter_adonis:orange': { planted: 0, reserve: 2, picked: 0, reminder: 0, zero: false } };
+  const values = new Map([
+    [FLOWER_PLAN_KEY, JSON.stringify({ plan, showSimulator: true })],
+    [FLOWER_INVENTORY_KEY, JSON.stringify(stock)], [LEDGER_KEY, JSON.stringify(ledger)],
+  ]);
+  if (garden) {
+    const row: Observation = { garden, day: '2026-01-01', actual: [0, 0, 0, 0], predicted: 1, interference: false,
+      byproducts: 0, version: '', weather: '', stage: '', guest: 0, npc: 0, watered: false, rate: 0.08 };
+    values.set(JOURNAL_KEY, JSON.stringify([row]));
+  }
+  await openSimulator(values);
+  return { values, obstacles };
+}
+
+it('submits the hand-painted grid with its original dimensions, obstacles and stock reserve', async () => {
+  const { obstacles } = await openCustomGarden();
+  act(() => button('clearGarden')!.click());
+  expect(button('placement.start')!.matches(':disabled')).toBe(true);
+  act(() => { cell('C2').dispatchEvent(Object.assign(new WorkbenchEvent('click'), { detail: 0 })); });
+  expect(cell('C2').getAttribute('aria-label')).toContain(getFlowerDisplayName('winter_adonis', 'orange'));
+  expect(button('placement.start')!.matches(':disabled')).toBe(false);
+
+  host.run.mockResolvedValueOnce(undefined);
+  await act(async () => button('placement.start')!.click());
+  expect(host.run).toHaveBeenCalledOnce();
+  const icon = getFlowerIconName('winter_adonis', 'orange');
+  const cells = Array(12).fill(null);
+  cells[6] = icon;
+  expect(host.run.mock.calls[0][0].params).toMatchObject({
+    mode: 'place', rows: 3, cols: 4, cells, obstacles, reserve: { [icon]: 2 },
+  });
+});
+
+it('restores a legacy garden across families and rejects a trial route for a different target', async () => {
+  const garden: GardenSnapshot = {
+    family: 'violet', rows: 2, cols: 2, boundaryMode: 'walled', targets: ['fuchsia'],
+    cells: ['purple', null, 'pink', 'purple'], obstacles: [false, false, false, true],
+  };
+  const { values } = await openCustomGarden(garden);
+  const inventory = values.get(FLOWER_INVENTORY_KEY);
+  act(() => button('copy.load_layout')!.click());
+  const saved = JSON.parse(values.get(FLOWER_PLAN_KEY)!).plan;
+  expect(saved).toMatchObject({
+    simFamily: 'violet', activeTargets: ['fuchsia'], spaceMode: 'custom', boundaryMode: 'walled',
+    customRows: 3, customCols: 3, customObstacles: [false, false, false, false, true, false, false, false, false],
+  });
+  expect(button('reSolveBtn')).toBeDefined();
+  expect(cell('A1').getAttribute('aria-label')).toContain(getFlowerDisplayName('violet', 'purple'));
+  expect(cell('A2').getAttribute('aria-label')).toContain(getFlowerDisplayName('violet', 'pink'));
+  expect(cell('B2').getAttribute('aria-label')).toContain(i18n.t('flowerWorkbench.obstacleBadge'));
+  expect(values.get(FLOWER_INVENTORY_KEY)).toBe(inventory);
+
+  const trial = TRIAL_RECIPES.find(r => r.family === 'violet' && r.result === 'black_velvet')!;
+  const invalid = { ...garden, trialRoute: trial.id, cells: ['pink', null, 'purple', null] };
+  const layout = dom.document.body.elements('textarea')[0];
+  act(() => layout.input(JSON.stringify(invalid)));
+  act(() => button('copy.load_manual_layout')!.click());
+  expect(dom.document.body.textContent).toContain(
+    i18n.t('flowerWorkbench.copy.invalid_plan_manual_layouts_require_3_32_rows_and_columns'));
+  act(() => button('copy.export_layout')!.click());
+  expect(JSON.parse(layout.value).cells).toEqual(['purple', null, null, 'pink', null, null, null, null, null]);
+  expect(JSON.parse(values.get(FLOWER_PLAN_KEY)!).plan).toEqual(saved);
+  expect(values.get(FLOWER_INVENTORY_KEY)).toBe(inventory);
+});
+
+it('blocks an unverified route, but allows a solved ordinary route with unsaved parent counts', async () => {
   const family = 'winter_adonis';
   const plan = { ...defaultFlowerPlan(), simFamily: family, activeTargets: ['frostwhite'] };
   const stock = { 'winter_adonis:white': 2, 'winter_adonis:sky_blue': 2, 'winter_adonis:cream': 2 };
   const values = new Map([[FLOWER_PLAN_KEY, JSON.stringify({ plan, showSimulator: true })],
     [FLOWER_INVENTORY_KEY, JSON.stringify(stock)]]);
-  vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null, setItem: values.set.bind(values) });
-  await act(async () => root.render(createElement(FlowerWorkbenchModal, { open: true, onClose: vi.fn(), variant: 'page' })));
-  const solve = () => act(() => { vi.advanceTimersByTime(75); });
+  await openSimulator(values);
   const blocked = () => button('placement.start')!.matches(':disabled');
-  solve();
   expect(blocked()).toBe(false);
   const label = i18n.t('flowerWorkbench.parentCountLabel', { name: getColorName(family, 'white') });
   const count = dom.document.body.elements('input').find(el => el.getAttribute('aria-label') === label)!;
