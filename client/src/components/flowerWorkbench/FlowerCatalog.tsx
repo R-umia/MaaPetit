@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowRight, Check, ChevronDown, Droplets, Eraser, Info, RotateCcw, Sparkles, Sprout, Wand2,
@@ -6,7 +6,7 @@ import {
 import clsx from 'clsx';
 import { buildBreedRecommendations, type FlowerInventory } from '@/utils/flowerBoard';
 import {
-  FLOWER_FAMILIES, WATER_BONUS_INFO, buildBreedingTree, flowerKey, flowerRoutes, getAllBaseFlowerKeys,
+  FLOWER_FAMILIES, WATER_BONUS_INFO, buildBreedingTree, flowerKey, flowerRoutes,
   getFamilyColorTiers, getFamilyRecipes, getFlowerIconName, getNextUnlockableRecipes,
   type FlowerColorId, type FlowerFamilyId, type FlowerRecipe,
 } from '@/utils/flowerHybrid';
@@ -46,12 +46,12 @@ export function useCatalogFilters() {
   const [layout, setLayout] = useState<HandbookLayout>('grid');
 
   // 切换花系时自动选中该花系最高代的稀有色作为默认反查目标
-  const handleSelectFamily = (fam: FlowerFamilyId) => {
+  const handleSelectFamily = useCallback((fam: FlowerFamilyId) => {
     setSelectedFamily(fam);
     const tiers = getFamilyColorTiers(fam);
     const rarest = tiers[tiers.length - 1];
     if (rarest) setSelectedTargetColor(rarest.color);
-  };
+  }, []);
 
   const resetForTarget = useCallback((family: FlowerFamilyId, color: FlowerColorId) => {
     setQuery('');
@@ -71,7 +71,8 @@ export function useCatalogFilters() {
 interface FlowerCatalogProps {
   filters: ReturnType<typeof useCatalogFilters>;
   owned: ReadonlySet<string>;
-  setOwned: Dispatch<SetStateAction<Set<string>>>;
+  markOwned: (keys: readonly string[], checked: boolean) => void;
+  resetOwned: () => void;
   inventory: FlowerInventory;
   available: FlowerInventory;
   toggleOwned: (family: FlowerFamilyId, color: FlowerColorId) => void;
@@ -84,7 +85,7 @@ interface FlowerCatalogProps {
 }
 
 export function FlowerCatalog({
-  filters, owned, setOwned, inventory, available, toggleOwned, setStock, setFamilyOwnedAll,
+  filters, owned, markOwned, resetOwned, inventory, available, toggleOwned, setStock, setFamilyOwnedAll,
   clearInventory, onSearchAggregator, onDetail, onSimulate,
 }: FlowerCatalogProps) {
   const { t, i18n } = useTranslation();
@@ -214,16 +215,7 @@ export function FlowerCatalog({
           <HandbookBatchMarkButton
             ids={visibleColors.map(({ color }) => flowerKey(selectedFamily, color))}
             owned={owned}
-            onApply={(keys, checked) => {
-              setOwned((previous) => {
-                const next = new Set(previous);
-                for (const key of keys) {
-                  if (checked) next.add(key);
-                  else next.delete(key);
-                }
-                return next;
-              });
-            }}
+            onApply={markOwned}
             className="ml-auto"
             showWhenEmpty
           />
@@ -334,7 +326,7 @@ export function FlowerCatalog({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setOwned(new Set(getAllBaseFlowerKeys()))}
+                  onClick={resetOwned}
                   className="mp-btn mp-btn-sm mp-btn-ghost"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />

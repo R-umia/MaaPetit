@@ -1,25 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { BookOpen, Flower2, Grid3X3, X } from 'lucide-react';
 import { PageFrame, PageHeader, PageHeaderTabs } from '@/components/ui/PageFrame';
 import { useFlowerDye } from '@/features/flower-dye';
-import {
-  KNOWN_FLOWER_KEYS, getParentStockUpdate, syncParentDraft, updateFlowerStock, type FlowerInventory,
-} from '@/utils/flowerBoard';
+import { KNOWN_FLOWER_KEYS, syncParentDraft, type FlowerInventory } from '@/utils/flowerBoard';
 import {
   buildBreedingTree, flowerKey, type FlowerColorId, type FlowerFamilyId, type FlowerRecipe,
 } from '@/utils/flowerHybrid';
-import { reconcileStockNotes, availableStock } from '@/utils/flowerJournal';
 import { getFlowerDisplayName } from '@/utils/flowerLabels';
-import { isShopFlower, withShopFlowers } from '@/utils/handbookFlowers';
 import { useFlowerOptimization } from './FlowerOptimization';
 import { useFlowerScan } from './FlowerPlacementPanel';
 import { FlowerCatalog, totalCatalogColors, useCatalogFilters } from './flowerWorkbench/FlowerCatalog';
 import { BreedingTreeView } from './flowerWorkbench/RecipeItems';
 import type { StockControls } from './flowerWorkbench/SimulatorControls';
 import { SimulatorPanel } from './flowerWorkbench/SimulatorPanel';
-import { useFlowerInventory } from './flowerWorkbench/useFlowerInventory';
+import { previewParentCounts, useFlowerInventory } from './flowerWorkbench/useFlowerInventory';
 import { loadInitialFlowerPlan, useFlowerPlan } from './flowerWorkbench/useFlowerPlan';
 import { useGardenView } from './flowerWorkbench/useGardenView';
 import { AlbumControls } from './handbook/AlbumControls';
@@ -64,14 +60,14 @@ export function FlowerWorkbenchModal({
   const isPage = variant === 'page';
   const [initial] = useState(loadInitialFlowerPlan);
   const [tab, setTab] = useState<WorkbenchTab>(initial.showSimulator ? 'simulator' : 'recipes');
-  const openTab = (next: WorkbenchTab) => {
-    setDetail(null);
-    setTab(next);
-  };
   const filters = useCatalogFilters();
   const dialog = useRef<HTMLDivElement>(null);
   // Details can belong to a different family than the current recipe search.
   const [detail, setDetail] = useState<FlowerTarget | null>(initialTarget?.openDetail ? initialTarget : null);
+  const openTab = useCallback((next: WorkbenchTab) => {
+    setDetail(null);
+    setTab(next);
+  }, []);
   const dye = useFlowerDye({
     active: open && tab === 'dye',
     onOpen: () => openTab('dye'),
@@ -105,7 +101,8 @@ export function FlowerWorkbenchModal({
   });
 
   const {
-    owned, setOwned, toggleOwned, setFamilyOwnedAll, inventory, setInventory, ledger, setLedger, available,
+    owned, toggleOwned, markOwned, resetOwned, setFamilyOwnedAll,
+    inventory, ledger, available, commitInventory, clearInventory, setStock,
     saveFailed, inventorySaveFailed, ledgerFailed,
   } = useFlowerInventory(open);
   const planModel = useFlowerPlan(initial, open, tab === 'simulator', available);
@@ -115,35 +112,34 @@ export function FlowerWorkbenchModal({
   } = planModel;
   const { simFamily, colorCounts, spaceMode, manualCells } = plan;
 
-  const changeInventory = (next: FlowerInventory, keepLayout = false, nextLedger = reconcileStockNotes(ledger, inventory, next, false)) => {
-    if (nextLedger !== ledger) setLedger(nextLedger);
-    setInventory(next);
-    // 和试算用的一样把商店花当无限：扫描改了商店花的手头数量，也不该冲掉试算里手填的值
-    const nextAvailable = withShopFlowers(availableStock(next, nextLedger));
+  const syncPlanStock = useCallback((nextAvailable: FlowerInventory, keepLayout = false) => {
     const { affectsPlan, remaining } = syncParentDraft(simFamily, parentColors, colorCounts, available, nextAvailable);
     if (affectsPlan) (keepLayout ? updatePlan : reSolve)({ quantityMode: 'fixed_pair', colorCounts: remaining });
     else if (remaining !== colorCounts) updatePlan({ colorCounts: remaining });
-  };
-  useFlowerScan(open, inventory, next => changeInventory(next, true));
+  }, [simFamily, parentColors, colorCounts, available, updatePlan, reSolve]);
+  useFlowerScan(open, inventory, next => syncPlanStock(commitInventory(next), true));
 
-  const { pending, exceedsStockLimit } = useMemo(
-    () => {
-      const edited = { ...inputs.editedCounts };
-      for (const color of Object.keys(edited) as FlowerColorId[]) {
-        // 商店花的试算数量不写回手头数量
-        if (isShopFlower(simFamily, color)) delete edited[color];
-        else edited[color] = edited[color]! + (ledger[flowerKey(simFamily, color)]?.reserve ?? 0);
-      }
-      return getParentStockUpdate(inventory, simFamily, edited);
-    },
-    [inventory, simFamily, inputs.editedCounts, ledger],
-  );
-
-  const saveParentCounts = () => {
-    if (!pending) return;
-    setInventory(pending);
-    updatePlan({ colorCounts: {} });
-  };
+  const { handleSelectFamily } = filters;
+  const stockControls = useMemo<StockControls>(() => {
+    const { pending, exceedsStockLimit } = previewParentCounts(inventory, ledger, simFamily, inputs.editedCounts);
+    return {
+      inventory, available, ledger, ledgerFailed, pending, exceedsStockLimit,
+      saveParentCounts: () => {
+        if (!pending) return;
+        // 写回试算时保留台账和当前布局，只清除数量草稿。
+        commitInventory(pending, ledger);
+        updatePlan({ colorCounts: {} });
+      },
+      editStock: (notes, stock) => syncPlanStock(commitInventory(stock, notes)),
+      editInventory: () => {
+        handleSelectFamily(simFamily);
+        openTab('recipes');
+      },
+    };
+  }, [
+    inventory, available, ledger, ledgerFailed, simFamily, inputs.editedCounts,
+    commitInventory, updatePlan, syncPlanStock, handleSelectFamily, openTab,
+  ]);
 
   const solver = useFlowerOptimization(solveParams, spaceMode === 'custom' && manualCells !== null, open);
   const garden = useGardenView({
@@ -155,26 +151,7 @@ export function FlowerWorkbenchModal({
     openTab('simulator');
   };
 
-  /** 卡片上改手头数量；填了大于 0 的数，这朵花一定收集过 */
-  const setStock = (family: FlowerFamilyId, color: FlowerColorId, count: number) => {
-    const next = updateFlowerStock(inventory, family, color, count);
-    if (next !== inventory) changeInventory(next);
-    if (count > 0) {
-      const key = flowerKey(family, color);
-      setOwned((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
-    }
-  };
-
   if (!open) return null;
-
-  const stockControls: StockControls = {
-    inventory, available, ledger, ledgerFailed, pending, exceedsStockLimit, saveParentCounts,
-    editStock: (notes, stock) => changeInventory(stock, false, notes),
-    editInventory: () => {
-      filters.handleSelectFamily(simFamily);
-      openTab('recipes');
-    },
-  };
 
   const detailContent = detail && (
     <>
@@ -315,9 +292,11 @@ export function FlowerWorkbenchModal({
           <>
             {tab === 'recipes' && (
               <FlowerCatalog
-                filters={filters} owned={owned} setOwned={setOwned} inventory={inventory} available={available}
-                toggleOwned={toggleOwned} setStock={setStock} setFamilyOwnedAll={setFamilyOwnedAll}
-                clearInventory={() => changeInventory({}, false, reconcileStockNotes(ledger, inventory, {}, true))}
+                filters={filters} owned={owned} markOwned={markOwned} resetOwned={resetOwned}
+                toggleOwned={toggleOwned} setFamilyOwnedAll={setFamilyOwnedAll}
+                inventory={inventory} available={available}
+                setStock={(family, color, count) => syncPlanStock(setStock(family, color, count))}
+                clearInventory={() => syncPlanStock(clearInventory())}
                 onSearchAggregator={onSearchAggregator} onDetail={setDetail} onSimulate={handleSimulateRecipe}
               />
             )}
