@@ -101,7 +101,7 @@ export function FlowerWorkbenchModal({
   });
 
   const {
-    owned, toggleOwned, markOwned, resetOwned, setFamilyOwnedAll,
+    owned, toggleOwned, markOwned, collectOwned, resetOwned, setFamilyOwnedAll,
     inventory, ledger, available, commitInventory, clearInventory, setStock,
     saveFailed, inventorySaveFailed, ledgerFailed,
   } = useFlowerInventory(open);
@@ -117,7 +117,10 @@ export function FlowerWorkbenchModal({
     if (affectsPlan) (keepLayout ? updatePlan : reSolve)({ quantityMode: 'fixed_pair', colorCounts: remaining });
     else if (remaining !== colorCounts) updatePlan({ colorCounts: remaining });
   }, [simFamily, parentColors, colorCounts, available, updatePlan, reSolve]);
-  useFlowerScan(open, inventory, next => syncPlanStock(commitInventory(next), true));
+  useFlowerScan(open, inventory, (next, seen) => {
+    syncPlanStock(commitInventory(next), true);
+    collectOwned(seen);
+  });
 
   const { handleSelectFamily } = filters;
   const stockControls = useMemo<StockControls>(() => {

@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
 import {
-  FLOWER_INVENTORY_KEY, KNOWN_FLOWER_KEYS, getParentStockUpdate, readInventory, updateFlowerStock, type FlowerInventory,
+  FLOWER_INVENTORY_KEY, KNOWN_FLOWER_KEYS, collectFlowers, getParentStockUpdate, readInventory, updateFlowerStock,
+  type FlowerInventory,
 } from '@/utils/flowerBoard';
 import {
   flowerKey, getAllBaseFlowerKeys, getFamilyColorTiers, type FlowerColorId, type FlowerFamilyId,
@@ -85,6 +86,9 @@ export function useFlowerInventory(open: boolean) {
       return next;
     });
   };
+  const collectOwned = useCallback((keys: readonly string[]) => {
+    setOwned((prev) => collectFlowers(prev, keys));
+  }, []);
   const resetOwned = () => setOwned(new Set(getAllBaseFlowerKeys()));
 
   const setFamilyOwnedAll = (family: FlowerFamilyId, selectAll: boolean) => {
@@ -112,15 +116,12 @@ export function useFlowerInventory(open: boolean) {
   const setStock = (family: FlowerFamilyId, color: FlowerColorId, count: number) => {
     const next = updateFlowerStock(inventory, family, color, count);
     // 仅在图鉴卡片上填入正数时自动标记收集，即使手头数量未变。
-    if (count > 0) {
-      const key = flowerKey(family, color);
-      setOwned(prev => prev.has(key) ? prev : new Set(prev).add(key));
-    }
+    if (count > 0) setOwned((prev) => collectFlowers(prev, [flowerKey(family, color)]));
     return next === inventory ? available : commitInventory(next);
   };
 
   return {
-    owned, toggleOwned, markOwned, resetOwned, setFamilyOwnedAll,
+    owned, toggleOwned, markOwned, collectOwned, resetOwned, setFamilyOwnedAll,
     inventory, ledger, available, commitInventory, clearInventory, setStock,
     saveFailed, inventorySaveFailed, ledgerFailed,
   };
